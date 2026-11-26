@@ -1,0 +1,47 @@
+[gd_scene format=3 uid="uid://daer6sh8twd3f"]
+
+[ext_resource type="Script" uid="uid://51odkgsvrurl" path="res://UI/Dashboard/StationCard.cs" id="1_p338m"]
+
+[node name="StationCard" type="PanelContainer" unique_id=170098976]
+custom_minimum_size = Vector2(300, 150)
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_right = -1300.0
+offset_bottom = -750.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_p338m")
+
+[node name="VBoxContainer" type="VBoxContainer" parent="." unique_id=710383114]
+custom_minimum_size = Vector2(300, 150)
+layout_mode = 2
+
+[node name="HeaderBox" type="HBoxContainer" parent="VBoxContainer" unique_id=1944517830]
+layout_mode = 2
+
+[node name="StationNameLabel" type="Label" parent="VBoxContainer/HeaderBox" unique_id=1853223922]
+layout_mode = 2
+size_flags_horizontal = 6
+
+[node name="HSeparator" type="HSeparator" parent="VBoxContainer" unique_id=73406920]
+layout_mode = 2
+
+[node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer" unique_id=1460631188]
+layout_mode = 2
+
+[node name="StorageLabel" type="Label" parent="VBoxContainer/HBoxContainer" unique_id=254324488]
+layout_mode = 2
+size_flags_horizontal = 6
+
+[node name="IncomeLabel" type="Label" parent="VBoxContainer/HBoxContainer" unique_id=1751482920]
+layout_mode = 2
+size_flags_horizontal = 8
+
+[node name="ModuleRowsContainer" type="VBoxContainer" parent="VBoxContainer" unique_id=1258563102]
+layout_mode = 2
+
+[node name="EditOverlayBtn" type="Button" parent="." unique_id=1658619427]
+modulate = Color(1, 1, 1, 0.078431375)
+custom_minimum_size = Vector2(400, 200)
+layout_mode = 2

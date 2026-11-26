@@ -1,0 +1,100 @@
+[gd_scene format=3 uid="uid://dudm4m28uh4vt"]
+
+[ext_resource type="Script" uid="uid://do6g1gag6xqj6" path="res://UI/Modals/TransferModal.cs" id="1_xnpay"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_n4y6x"]
+bg_color = Color(0.17, 0.17, 0.17, 0.98039216)
+
+[sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_cvwu2"]
+
+[node name="TransferModal" type="ColorRect" unique_id=2049394527]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0, 0, 0, 0.5882353)
+script = ExtResource("1_xnpay")
+
+[node name="Window" type="PanelContainer" parent="." unique_id=1575367630]
+custom_minimum_size = Vector2(600, 300)
+layout_mode = 0
+offset_right = 40.0
+offset_bottom = 40.0
+theme_override_styles/panel = SubResource("StyleBoxFlat_n4y6x")
+
+[node name="VBoxContainer" type="VBoxContainer" parent="Window" unique_id=1194103292]
+layout_mode = 2
+
+[node name="Label" type="Label" parent="Window/VBoxContainer" unique_id=1433584861]
+layout_mode = 2
+size_flags_horizontal = 4
+text = "Logistics Network & Transfers"
+
+[node name="SelectorsBox" type="HBoxContainer" parent="Window/VBoxContainer" unique_id=1454094497]
+layout_mode = 2
+
+[node name="SourceBox" type="VBoxContainer" parent="Window/VBoxContainer/SelectorsBox" unique_id=1090671984]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="Label" type="Label" parent="Window/VBoxContainer/SelectorsBox/SourceBox" unique_id=48183715]
+layout_mode = 2
+text = "Source:"
+
+[node name="SourceSelector" type="OptionButton" parent="Window/VBoxContainer/SelectorsBox/SourceBox" unique_id=1985004728]
+layout_mode = 2
+
+[node name="Label2" type="Label" parent="Window/VBoxContainer/SelectorsBox" unique_id=1198647637]
+layout_mode = 2
+size_flags_vertical = 8
+text = "===>"
+
+[node name="DestBox" type="VBoxContainer" parent="Window/VBoxContainer/SelectorsBox" unique_id=265791527]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="Label" type="Label" parent="Window/VBoxContainer/SelectorsBox/DestBox" unique_id=811298053]
+layout_mode = 2
+text = "Destination:"
+
+[node name="DestSelector" type="OptionButton" parent="Window/VBoxContainer/SelectorsBox/DestBox" unique_id=198128804]
+layout_mode = 2
+
+[node name="InputsBox" type="GridContainer" parent="Window/VBoxContainer" unique_id=588580709]
+layout_mode = 2
+size_flags_horizontal = 0
+columns = 2
+
+[node name="MinBox" type="SpinBox" parent="Window/VBoxContainer/InputsBox" unique_id=714777400]
+layout_mode = 2
+prefix = "M:"
+
+[node name="GasBox" type="SpinBox" parent="Window/VBoxContainer/InputsBox" unique_id=1269635773]
+layout_mode = 2
+prefix = "G:"
+
+[node name="CompBox" type="SpinBox" parent="Window/VBoxContainer/InputsBox" unique_id=855183923]
+layout_mode = 2
+prefix = "C:"
+
+[node name="FuelBox" type="SpinBox" parent="Window/VBoxContainer/InputsBox" unique_id=1453725389]
+layout_mode = 2
+prefix = "F:"
+
+[node name="BottomButtons" type="HBoxContainer" parent="Window/VBoxContainer" unique_id=865853901]
+layout_mode = 2
+size_flags_vertical = 8
+
+[node name="HSeparator" type="HSeparator" parent="Window/VBoxContainer/BottomButtons" unique_id=1184637009]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/separator = SubResource("StyleBoxEmpty_cvwu2")
+
+[node name="CancelBtn" type="Button" parent="Window/VBoxContainer/BottomButtons" unique_id=1354639679]
+layout_mode = 2
+text = "Cancel"
+
+[node name="TransferBtn" type="Button" parent="Window/VBoxContainer/BottomButtons" unique_id=1734859364]
+layout_mode = 2
+text = "Execute Transfer"

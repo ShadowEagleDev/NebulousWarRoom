@@ -1,0 +1,49 @@
+[gd_scene format=3 uid="uid://c1ucgjv7qvufh"]
+
+[ext_resource type="Script" uid="uid://bpxf2ydq41o4e" path="res://UI/Dashboard/FleetCard.cs" id="1_u10eo"]
+
+[node name="FleetCard" type="PanelContainer" unique_id=1079252264]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_right = -1200.0
+offset_bottom = -700.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_u10eo")
+
+[node name="VBoxContainer" type="VBoxContainer" parent="." unique_id=446853076]
+custom_minimum_size = Vector2(300, 150)
+layout_mode = 2
+
+[node name="HeaderBox" type="HBoxContainer" parent="VBoxContainer" unique_id=1561594219]
+layout_mode = 2
+
+[node name="FleetNameLabel" type="Label" parent="VBoxContainer/HeaderBox" unique_id=64216584]
+layout_mode = 2
+size_flags_horizontal = 6
+text = "[Fleet Name]"
+
+[node name="HSeparator" type="HSeparator" parent="VBoxContainer" unique_id=1276596256]
+layout_mode = 2
+
+[node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer" unique_id=1207560632]
+layout_mode = 2
+
+[node name="ResourceLabel" type="Label" parent="VBoxContainer/HBoxContainer" unique_id=1094105303]
+layout_mode = 2
+size_flags_horizontal = 6
+text = "Min: 0 | Gas: 0 | Comp: 0"
+
+[node name="FuelLabel" type="Label" parent="VBoxContainer/HBoxContainer" unique_id=1709176338]
+layout_mode = 2
+size_flags_horizontal = 8
+text = "Fuel: 0"
+
+[node name="ShipRowsContainer" type="VBoxContainer" parent="VBoxContainer" unique_id=551624215]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="EditOverlayBtn" type="Button" parent="." unique_id=54905774]
+modulate = Color(1, 1, 1, 0.078431375)
+layout_mode = 2

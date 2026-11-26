@@ -1,0 +1,35 @@
+[gd_scene format=3 uid="uid://66uejhbyjcrx"]
+
+[ext_resource type="Script" uid="uid://bhw4yllxbhr7c" path="res://UI/Modals/ClassEditRow.cs" id="1_5x3c4"]
+
+[node name="ClassEditRow" type="HBoxContainer" unique_id=1960791584]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_5x3c4")
+
+[node name="ClassNameInput" type="LineEdit" parent="." unique_id=1084478640]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="MinBox" type="SpinBox" parent="." unique_id=2071839943]
+layout_mode = 2
+prefix = "M:"
+
+[node name="GasBox" type="SpinBox" parent="." unique_id=1229288991]
+layout_mode = 2
+prefix = "G:"
+
+[node name="CompBox" type="SpinBox" parent="." unique_id=49423052]
+layout_mode = 2
+prefix = "C:"
+
+[node name="FuelBox" type="SpinBox" parent="." unique_id=636390593]
+layout_mode = 2
+prefix = "F:"
+
+[node name="DeleteBtn" type="Button" parent="." unique_id=212599687]
+layout_mode = 2
+text = "Delete Class"

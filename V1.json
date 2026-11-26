@@ -1,0 +1,298 @@
+{
+  "CurrentCycle": 10,
+  "GlobalCredits": 100000,
+  "GlobalRP": 0,
+  "Fleets": [
+    {
+      "Name": "Alpha",
+      "Ships": [
+        {
+          "Name": "OCN New Beginnings",
+          "Owner": "Player",
+          "ShipClass": "Corvette",
+          "Minerals": 0,
+          "Gas": 0,
+          "Components": 0,
+          "Fuel": 0,
+          "AmmoLoad": "Standard"
+        }
+      ]
+    }
+  ],
+  "Stations": [
+    {
+      "Name": "Alpha",
+      "IsPlanet": false,
+      "Modules": [
+        {
+          "Name": "Basic Cargo Hold",
+          "ModuleType": "Warehouse",
+          "MineralIncome": 0,
+          "GasIncome": 0,
+          "ComponentIncome": 0,
+          "MineralCost": 0,
+          "GasCost": 0,
+          "FuelIncome": 0,
+          "RPIncome": 0,
+          "CreditIncome": 0,
+          "WarehouseSize": 500
+        },
+        {
+          "Name": "ACell",
+          "ModuleType": "RP",
+          "MineralIncome": 0,
+          "GasIncome": 0,
+          "ComponentIncome": 0,
+          "MineralCost": 0,
+          "GasCost": 0,
+          "FuelIncome": 0,
+          "RPIncome": 0,
+          "CreditIncome": 0,
+          "WarehouseSize": 0
+        }
+      ],
+      "StoredMinerals": 0,
+      "StoredGas": 0,
+      "StoredComponents": 0,
+      "StoredFuel": 0
+    },
+    {
+      "Name": "Bravo",
+      "IsPlanet": false,
+      "Modules": [
+        {
+          "Name": "Basic Cargo Hold",
+          "ModuleType": "Warehouse",
+          "MineralIncome": 0,
+          "GasIncome": 0,
+          "ComponentIncome": 0,
+          "MineralCost": 0,
+          "GasCost": 0,
+          "FuelIncome": 0,
+          "RPIncome": 0,
+          "CreditIncome": 0,
+          "WarehouseSize": 500
+        },
+        {
+          "Name": "Store1",
+          "ModuleType": "Warehouse",
+          "MineralIncome": 0,
+          "GasIncome": 0,
+          "ComponentIncome": 0,
+          "MineralCost": 0,
+          "GasCost": 0,
+          "FuelIncome": 0,
+          "RPIncome": 0,
+          "CreditIncome": 0,
+          "WarehouseSize": 1000
+        }
+      ],
+      "StoredMinerals": 0,
+      "StoredGas": 0,
+      "StoredComponents": 0,
+      "StoredFuel": 0
+    }
+  ],
+  "ShipClasses": [
+    {
+      "ClassName": "Corvette",
+      "MaxMinerals": 100,
+      "MaxGas": 50,
+      "MaxComponents": 20,
+      "MaxFuel": 150
+    },
+    {
+      "ClassName": "Frigate",
+      "MaxMinerals": 150,
+      "MaxGas": 100,
+      "MaxComponents": 30,
+      "MaxFuel": 300
+    },
+    {
+      "ClassName": "Destroyer",
+      "MaxMinerals": 200,
+      "MaxGas": 150,
+      "MaxComponents": 50,
+      "MaxFuel": 500
+    },
+    {
+      "ClassName": "Battleship",
+      "MaxMinerals": 300,
+      "MaxGas": 200,
+      "MaxComponents": 100,
+      "MaxFuel": 800
+    },
+    {
+      "ClassName": "Carrier",
+      "MaxMinerals": 300,
+      "MaxGas": 200,
+      "MaxComponents": 100,
+      "MaxFuel": 1000
+    }
+  ],
+  "TechTree": [
+    {
+      "Id": "hull_corvette",
+      "Name": "Corvette Hulls",
+      "Category": "Shipbuilding",
+      "Description": "",
+      "RpCost": 0,
+      "IsUnlocked": true,
+      "PosX": 40,
+      "PosY": 40,
+      "PrerequisiteIds": []
+    },
+    {
+      "Id": "hull_frigate",
+      "Name": "Frigate Hulls",
+      "Category": "Shipbuilding",
+      "Description": "",
+      "RpCost": 50,
+      "IsUnlocked": false,
+      "PosX": 40,
+      "PosY": 180,
+      "PrerequisiteIds": [
+        "hull_corvette"
+      ]
+    },
+    {
+      "Id": "hull_destroyer",
+      "Name": "Destroyer Hulls",
+      "Category": "Shipbuilding",
+      "Description": "",
+      "RpCost": 150,
+      "IsUnlocked": false,
+      "PosX": 40,
+      "PosY": 320,
+      "PrerequisiteIds": [
+        "hull_frigate"
+      ]
+    },
+    {
+      "Id": "hull_cruiser",
+      "Name": "Cruiser Hulls",
+      "Category": "Shipbuilding",
+      "Description": "",
+      "RpCost": 300,
+      "IsUnlocked": false,
+      "PosX": 40,
+      "PosY": 460,
+      "PrerequisiteIds": [
+        "hull_destroyer"
+      ]
+    },
+    {
+      "Id": "hull_battleship",
+      "Name": "Battleship Hulls",
+      "Category": "Shipbuilding",
+      "Description": "",
+      "RpCost": 500,
+      "IsUnlocked": false,
+      "PosX": 40,
+      "PosY": 600,
+      "PrerequisiteIds": [
+        "hull_cruiser"
+      ]
+    },
+    {
+      "Id": "hull_carrier",
+      "Name": "Carrier Hulls",
+      "Category": "Shipbuilding",
+      "Description": "",
+      "RpCost": 400,
+      "IsUnlocked": false,
+      "PosX": 280,
+      "PosY": 600,
+      "PrerequisiteIds": [
+        "hull_cruiser"
+      ]
+    },
+    {
+      "Id": "st_research_1",
+      "Name": "Research Station (T1)",
+      "Category": "Station Tech",
+      "Description": "",
+      "RpCost": 0,
+      "IsUnlocked": true,
+      "PosX": 520,
+      "PosY": 40,
+      "PrerequisiteIds": []
+    },
+    {
+      "Id": "st_wharf_1",
+      "Name": "Wharf Station (T1)",
+      "Category": "Station Tech",
+      "Description": "",
+      "RpCost": 200,
+      "IsUnlocked": true,
+      "PosX": 520,
+      "PosY": 180,
+      "PrerequisiteIds": [
+        "st_research_1"
+      ]
+    },
+    {
+      "Id": "st_research_2",
+      "Name": "Research Station (T2)",
+      "Category": "Station Tech",
+      "Description": "",
+      "RpCost": 250,
+      "IsUnlocked": true,
+      "PosX": 760,
+      "PosY": 180,
+      "PrerequisiteIds": [
+        "st_research_1"
+      ]
+    },
+    {
+      "Id": "wpn_kinetics_1",
+      "Name": "Kinetic Guns (C1-2)",
+      "Category": "Weaponry",
+      "Description": "",
+      "RpCost": 0,
+      "IsUnlocked": true,
+      "PosX": 1000,
+      "PosY": 40,
+      "PrerequisiteIds": []
+    },
+    {
+      "Id": "wpn_missiles_2",
+      "Name": "Missiles (Class 2)",
+      "Category": "Weaponry",
+      "Description": "",
+      "RpCost": 75,
+      "IsUnlocked": false,
+      "PosX": 1000,
+      "PosY": 180,
+      "PrerequisiteIds": [
+        "wpn_kinetics_1"
+      ]
+    },
+    {
+      "Id": "wpn_missiles_3",
+      "Name": "Missiles (Class 3)",
+      "Category": "Weaponry",
+      "Description": "",
+      "RpCost": 100,
+      "IsUnlocked": false,
+      "PosX": 1000,
+      "PosY": 320,
+      "PrerequisiteIds": [
+        "wpn_missiles_2"
+      ]
+    },
+    {
+      "Id": "20181594",
+      "Name": "AWOOGA",
+      "Category": "Station Tech",
+      "Description": "AWOOOOOO",
+      "RpCost": 200,
+      "IsUnlocked": true,
+      "PosX": 760,
+      "PosY": 320,
+      "PrerequisiteIds": [
+        "st_research_2"
+      ]
+    }
+  ]
+}

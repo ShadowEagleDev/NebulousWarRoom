@@ -1,0 +1,114 @@
+[gd_scene format=3 uid="uid://bmvrclymmm3e0"]
+
+[ext_resource type="Script" uid="uid://dbk3cb6hhjqvf" path="res://UI/Modals/StationEditorModal.cs" id="1_kjaxt"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_r0du0"]
+bg_color = Color(0.17, 0.17, 0.17, 0.98039216)
+
+[sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_dorfa"]
+
+[sub_resource type="StyleBoxEmpty" id="StyleBoxEmpty_buaoi"]
+
+[node name="StationEditorModal" type="ColorRect" unique_id=37591922]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+color = Color(0, 0, 0, 0.39215687)
+script = ExtResource("1_kjaxt")
+
+[node name="Window" type="PanelContainer" parent="." unique_id=1571542085]
+custom_minimum_size = Vector2(600, 400)
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -300.0
+offset_top = -200.0
+offset_right = 300.0
+offset_bottom = 200.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_r0du0")
+
+[node name="VBoxContainer" type="VBoxContainer" parent="Window" unique_id=1377737043]
+layout_mode = 2
+
+[node name="StationNameInput" type="LineEdit" parent="Window/VBoxContainer" unique_id=492081492]
+layout_mode = 2
+
+[node name="InventoryGrid" type="GridContainer" parent="Window/VBoxContainer" unique_id=2102821053]
+layout_mode = 2
+columns = 4
+
+[node name="MinStore" type="SpinBox" parent="Window/VBoxContainer/InventoryGrid" unique_id=2010903359]
+layout_mode = 2
+size_flags_horizontal = 3
+prefix = "M:"
+
+[node name="GasStore" type="SpinBox" parent="Window/VBoxContainer/InventoryGrid" unique_id=1161401591]
+layout_mode = 2
+size_flags_horizontal = 3
+prefix = "G:"
+
+[node name="CompStore" type="SpinBox" parent="Window/VBoxContainer/InventoryGrid" unique_id=1603428410]
+layout_mode = 2
+size_flags_horizontal = 3
+prefix = "C:"
+
+[node name="FuelStore" type="SpinBox" parent="Window/VBoxContainer/InventoryGrid" unique_id=1267515054]
+layout_mode = 2
+size_flags_horizontal = 3
+prefix = "F:"
+
+[node name="AddModuleBox" type="HBoxContainer" parent="Window/VBoxContainer" unique_id=623168881]
+layout_mode = 2
+
+[node name="NewModuleName" type="LineEdit" parent="Window/VBoxContainer/AddModuleBox" unique_id=1384016576]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="NewModuleType" type="OptionButton" parent="Window/VBoxContainer/AddModuleBox" unique_id=1587985293]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="VSeparator" type="VSeparator" parent="Window/VBoxContainer/AddModuleBox" unique_id=191144954]
+custom_minimum_size = Vector2(30, 0)
+layout_mode = 2
+theme_override_styles/separator = SubResource("StyleBoxEmpty_dorfa")
+
+[node name="AddModuleBtn" type="Button" parent="Window/VBoxContainer/AddModuleBox" unique_id=1944259800]
+layout_mode = 2
+text = "+ Add Module"
+
+[node name="ScrollContainer" type="ScrollContainer" parent="Window/VBoxContainer" unique_id=49029985]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="ModulesContainer" type="VBoxContainer" parent="Window/VBoxContainer/ScrollContainer" unique_id=1262790149]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="BottomButtons" type="HBoxContainer" parent="Window/VBoxContainer" unique_id=2088652830]
+layout_mode = 2
+
+[node name="DeleteStationBtn" type="Button" parent="Window/VBoxContainer/BottomButtons" unique_id=1793507756]
+layout_mode = 2
+text = "Delete Station
+"
+
+[node name="HSeparator" type="HSeparator" parent="Window/VBoxContainer/BottomButtons" unique_id=1514626527]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_styles/separator = SubResource("StyleBoxEmpty_buaoi")
+
+[node name="CancelBtn" type="Button" parent="Window/VBoxContainer/BottomButtons" unique_id=1623723211]
+layout_mode = 2
+text = "Cancel"
+
+[node name="SaveBtn" type="Button" parent="Window/VBoxContainer/BottomButtons" unique_id=1593099550]
+layout_mode = 2
+text = "Save Changes"

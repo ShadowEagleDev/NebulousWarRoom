@@ -1,0 +1,28 @@
+[gd_scene format=3 uid="uid://bt314ivke6djc"]
+
+[ext_resource type="Script" uid="uid://bpsgj2nfm55dw" path="res://UI/Dashboard/ModuleRow.cs" id="1_8gs44"]
+
+[sub_resource type="LabelSettings" id="LabelSettings_n4y6x"]
+
+[node name="ShipRow" type="HBoxContainer" unique_id=128901767]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_8gs44")
+
+[node name="NameLabel" type="Label" parent="." unique_id=1784593286]
+layout_mode = 2
+size_flags_horizontal = 3
+label_settings = SubResource("LabelSettings_n4y6x")
+
+[node name="ClassLabel" type="Label" parent="." unique_id=1645863762]
+layout_mode = 2
+size_flags_horizontal = 3
+label_settings = SubResource("LabelSettings_n4y6x")
+
+[node name="StatsLabel" type="Label" parent="." unique_id=560532432]
+layout_mode = 2
+size_flags_horizontal = 3
+label_settings = SubResource("LabelSettings_n4y6x")

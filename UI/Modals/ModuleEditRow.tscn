@@ -1,0 +1,33 @@
+[gd_scene format=3 uid="uid://cxoa88x67nk8e"]
+
+[ext_resource type="Script" uid="uid://c6qh1ulkluldy" path="res://UI/Modals/ModuleEditRow.cs" id="1_hb7tv"]
+
+[node name="ModuleEditRow" type="HBoxContainer" unique_id=1996152324]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_hb7tv")
+
+[node name="NameInput" type="LineEdit" parent="." unique_id=2030316739]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ClassLabel" type="Label" parent="." unique_id=462562448]
+layout_mode = 2
+
+[node name="StatBox1" type="SpinBox" parent="." unique_id=738233939]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_stretch_ratio = 0.4
+
+[node name="StatBox2" type="SpinBox" parent="." unique_id=1133221756]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_stretch_ratio = 0.4
+
+[node name="DeleteBtn" type="Button" parent="." unique_id=1771765225]
+layout_mode = 2
+theme_override_colors/font_color = Color(0.66, 0, 0, 1)
+text = "X"

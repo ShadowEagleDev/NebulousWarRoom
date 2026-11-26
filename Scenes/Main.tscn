@@ -1,0 +1,237 @@
+[gd_scene format=3 uid="uid://03sss4pv7ia0"]
+
+[ext_resource type="Script" uid="uid://cdo4endxn6fhe" path="res://Core/SaveEditor.cs" id="1_v1gob"]
+[ext_resource type="Script" uid="uid://dcy7am4uwry1h" path="res://UI/Dashboard/DashboardUI.cs" id="2_v1gob"]
+[ext_resource type="PackedScene" uid="uid://bt27ihefe8y34" path="res://UI/Modals/FleetEditorModal.tscn" id="3_50glp"]
+[ext_resource type="PackedScene" uid="uid://bmvrclymmm3e0" path="res://UI/Modals/StationEditorModal.tscn" id="4_vy5pj"]
+[ext_resource type="PackedScene" uid="uid://cevd5woi67vxa" path="res://UI/Modals/SettingsModal.tscn" id="5_bmxlf"]
+[ext_resource type="PackedScene" uid="uid://dudm4m28uh4vt" path="res://UI/Modals/TransferModal.tscn" id="6_4kpch"]
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_n4y6x"]
+content_margin_left = 2.0
+content_margin_top = 2.0
+content_margin_right = 2.0
+content_margin_bottom = 2.0
+bg_color = Color(0.14044744, 0.14044747, 0.14044738, 1)
+
+[node name="Control" type="Control" unique_id=983711767]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_v1gob")
+
+[node name="FileDialog" type="FileDialog" parent="." unique_id=1859315955]
+title = "Open a File"
+file_mode = 0
+access = 2
+filters = PackedStringArray("*.sksave, *.save, *.xml ; Save Files")
+
+[node name="SaveFileDialog" type="FileDialog" parent="." unique_id=461729862]
+access = 2
+filters = PackedStringArray("*.sksave, *.save, *.xml ; Save Files")
+
+[node name="TabContainer" type="TabContainer" parent="." unique_id=1082693501]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+current_tab = 1
+
+[node name="XML Save Editor" type="Control" parent="TabContainer" unique_id=1093697438]
+visible = false
+layout_mode = 2
+metadata/_tab_index = 0
+
+[node name="VBoxContainer" type="VBoxContainer" parent="TabContainer/XML Save Editor" unique_id=1695297824]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="HBoxContainer" type="HBoxContainer" parent="TabContainer/XML Save Editor/VBoxContainer" unique_id=742214999]
+layout_mode = 2
+
+[node name="LoadButton" type="Button" parent="TabContainer/XML Save Editor/VBoxContainer/HBoxContainer" unique_id=361594977]
+layout_mode = 2
+text = "Load Save"
+
+[node name="ExportButton" type="Button" parent="TabContainer/XML Save Editor/VBoxContainer/HBoxContainer" unique_id=1379567243]
+layout_mode = 2
+text = "Export Save"
+
+[node name="HSplitContainer" type="HSplitContainer" parent="TabContainer/XML Save Editor/VBoxContainer" unique_id=338974526]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="Tree" type="Tree" parent="TabContainer/XML Save Editor/VBoxContainer/HSplitContainer" unique_id=141075992]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ScrollContainer" type="ScrollContainer" parent="TabContainer/XML Save Editor/VBoxContainer/HSplitContainer" unique_id=782555049]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="VBoxContainer" type="VBoxContainer" parent="TabContainer/XML Save Editor/VBoxContainer/HSplitContainer/ScrollContainer" unique_id=1190516760]
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+
+[node name="Campaign Dashboard" type="Control" parent="TabContainer" unique_id=147542266]
+layout_mode = 2
+script = ExtResource("2_v1gob")
+metadata/_tab_index = 1
+
+[node name="VBoxContainer" type="VBoxContainer" parent="TabContainer/Campaign Dashboard" unique_id=861278421]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="HBoxContainer" type="HBoxContainer" parent="TabContainer/Campaign Dashboard/VBoxContainer" unique_id=1266451976]
+layout_mode = 2
+
+[node name="CycleLabel" type="Label" parent="TabContainer/Campaign Dashboard/VBoxContainer/HBoxContainer" unique_id=1307970986]
+layout_mode = 2
+text = "Cycle: 1"
+
+[node name="AdvanceButton" type="Button" parent="TabContainer/Campaign Dashboard/VBoxContainer/HBoxContainer" unique_id=893477924]
+layout_mode = 2
+text = "Advance Cycle >>"
+
+[node name="SaveCampaignButton" type="Button" parent="TabContainer/Campaign Dashboard/VBoxContainer/HBoxContainer" unique_id=1529744511]
+layout_mode = 2
+text = "Save Campaign"
+
+[node name="LoadCampaignButton" type="Button" parent="TabContainer/Campaign Dashboard/VBoxContainer/HBoxContainer" unique_id=769884183]
+layout_mode = 2
+text = "Load Campaign"
+
+[node name="SettingsBtn" type="Button" parent="TabContainer/Campaign Dashboard/VBoxContainer/HBoxContainer" unique_id=1393497904]
+layout_mode = 2
+text = "Ship Classes / Rules
+"
+
+[node name="TransferBtn" type="Button" parent="TabContainer/Campaign Dashboard/VBoxContainer/HBoxContainer" unique_id=542719494]
+layout_mode = 2
+text = "Logistics / Transfer"
+
+[node name="HBoxContainer2" type="HBoxContainer" parent="TabContainer/Campaign Dashboard/VBoxContainer" unique_id=144075844]
+layout_mode = 2
+
+[node name="CreditsLabel" type="Label" parent="TabContainer/Campaign Dashboard/VBoxContainer/HBoxContainer2" unique_id=1117165807]
+layout_mode = 2
+text = "Global Credits: 0"
+
+[node name="RPLabel" type="Label" parent="TabContainer/Campaign Dashboard/VBoxContainer/HBoxContainer2" unique_id=479593772]
+layout_mode = 2
+text = "Global RP: 0"
+
+[node name="HSplitContainer" type="HSplitContainer" parent="TabContainer/Campaign Dashboard/VBoxContainer" unique_id=2091558326]
+layout_mode = 2
+size_flags_vertical = 3
+split_offsets = PackedInt32Array(286)
+split_offset = 286
+
+[node name="VBoxContainer" type="VBoxContainer" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer" unique_id=938235300]
+custom_minimum_size = Vector2(500, 0)
+layout_mode = 2
+
+[node name="HBoxContainer" type="HBoxContainer" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer/VBoxContainer" unique_id=43866630]
+layout_mode = 2
+
+[node name="StationNameInput" type="LineEdit" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer/VBoxContainer/HBoxContainer" unique_id=2007534267]
+custom_minimum_size = Vector2(170, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+placeholder_text = "New Station Name"
+
+[node name="AddStationBtn" type="Button" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer/VBoxContainer/HBoxContainer" unique_id=1004652955]
+custom_minimum_size = Vector2(115, 0)
+layout_mode = 2
+text = "+ Add Station"
+alignment = 0
+
+[node name="HSeparator" type="HSeparator" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer/VBoxContainer" unique_id=1399629598]
+layout_mode = 2
+
+[node name="HBoxContainer2" type="HBoxContainer" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer/VBoxContainer" unique_id=1760960925]
+layout_mode = 2
+
+[node name="FleetNameInput" type="LineEdit" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer/VBoxContainer/HBoxContainer2" unique_id=1333628436]
+custom_minimum_size = Vector2(170, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+placeholder_text = "New Fleet Name"
+
+[node name="AddFleetBtn" type="Button" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer/VBoxContainer/HBoxContainer2" unique_id=584916941]
+custom_minimum_size = Vector2(115, 0)
+layout_mode = 2
+text = "+ Add Fleet"
+alignment = 0
+
+[node name="HistoryLog" type="RichTextLabel" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer/VBoxContainer" unique_id=1916555950]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_styles/normal = SubResource("StyleBoxFlat_n4y6x")
+bbcode_enabled = true
+
+[node name="ScrollContainer" type="ScrollContainer" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer" unique_id=86487676]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="CardsContainer" type="HFlowContainer" parent="TabContainer/Campaign Dashboard/VBoxContainer/HSplitContainer/ScrollContainer" unique_id=1985599841]
+layout_mode = 2
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 10
+
+[node name="CpgnLoadDialog" type="FileDialog" parent="TabContainer/Campaign Dashboard" unique_id=1889928231]
+title = "Open a File"
+file_mode = 0
+access = 2
+filters = PackedStringArray("*.json ; Campaign Files")
+
+[node name="CpgnSaveDialog" type="FileDialog" parent="TabContainer/Campaign Dashboard" unique_id=1457134285]
+access = 2
+filters = PackedStringArray("*.json ; Campaign Files")
+
+[node name="FleetEditorModal" parent="TabContainer/Campaign Dashboard" unique_id=37591922 instance=ExtResource("3_50glp")]
+visible = false
+layout_mode = 0
+anchors_preset = 0
+anchor_right = 0.0
+anchor_bottom = 0.0
+grow_horizontal = 1
+grow_vertical = 1
+
+[node name="StationEditorModal" parent="TabContainer/Campaign Dashboard" unique_id=1614913885 instance=ExtResource("4_vy5pj")]
+visible = false
+layout_mode = 0
+anchors_preset = 0
+anchor_right = 0.0
+anchor_bottom = 0.0
+grow_horizontal = 1
+grow_vertical = 1
+
+[node name="SettingsModal" parent="TabContainer/Campaign Dashboard" unique_id=654251201 instance=ExtResource("5_bmxlf")]
+visible = false
+layout_mode = 1
+grow_horizontal = 1
+grow_vertical = 1
+
+[node name="TransferModal" parent="TabContainer/Campaign Dashboard" unique_id=2049394527 instance=ExtResource("6_4kpch")]
+visible = false
+layout_mode = 0
+anchors_preset = 0
+anchor_right = 0.0
+anchor_bottom = 0.0
+grow_horizontal = 1
+grow_vertical = 1

@@ -1,0 +1,11 @@
+# Godot 4+ & C# build files
+.godot/
+bin/
+obj/
+*.translation
+export_presets.cfg
+
+# Local test saves (keep repo clean)
+*.sksave
+*.save
+CampaignState.json
