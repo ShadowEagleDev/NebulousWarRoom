@@ -1,4 +1,3 @@
-// ShipEditRow.cs
 using Godot;
 using System;
 
@@ -15,6 +14,9 @@ public partial class ShipEditRow : HBoxContainer
 
 	public override void _Ready()
 	{
+		SizeFlagsHorizontal = SizeFlags.ExpandFill;
+		AddThemeConstantOverride("separation", 6);
+
 		_nameInput = GetNode<LineEdit>("NameInput");
 		_classLabel = GetNode<Godot.Label>("ClassLabel");
 		_minBox = GetNode<SpinBox>("MinBox");
@@ -23,11 +25,24 @@ public partial class ShipEditRow : HBoxContainer
 		_fuelBox = GetNode<SpinBox>("FuelBox");
 		_deleteBtn = GetNode<Button>("DeleteBtn");
 
-		// Spawn the Loadout TextEdit purely in code (no .tscn edits needed)
+		// Prevent ship name clipping and keep all controls aligned without horizontal scroll
+		_nameInput.CustomMinimumSize = new Vector2(220, 0);
+		_nameInput.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+
+		_classLabel.CustomMinimumSize = new Vector2(96, 0);
+
+		foreach (SpinBox sb in new[] { _minBox, _gasBox, _compBox, _fuelBox })
+		{
+			sb.CustomMinimumSize = new Vector2(94, 0);
+			sb.SizeFlagsHorizontal = SizeFlags.Fill;
+		}
+
+		_deleteBtn.CustomMinimumSize = new Vector2(32, 0);
+
 		_loadoutInput = new TextEdit
 		{
 			PlaceholderText = "Loadout / ammo notes...",
-			CustomMinimumSize = new Vector2(180, 42),
+			CustomMinimumSize = new Vector2(210, 42),
 			SizeFlagsHorizontal = SizeFlags.ExpandFill,
 			WrapMode = TextEdit.LineWrappingMode.Boundary
 		};

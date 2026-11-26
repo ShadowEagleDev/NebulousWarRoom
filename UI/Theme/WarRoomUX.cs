@@ -319,16 +319,10 @@ public partial class WarRoomUX : Node
 				win.AddThemeStyleboxOverride("panel", modalBox);
 
 				// Give Ship Classes / Rules modal enough width so rows never clip or horizontally scroll
-				if (cr.Name == "SettingsModal")
-				{
-					win.CustomMinimumSize = new Vector2(Math.Max(win.CustomMinimumSize.X, 780f), Math.Max(win.CustomMinimumSize.Y, 440f));
-					if (win.Size.X < 780f)
-					{
-						Vector2 vp = GetViewport().GetVisibleRect().Size;
-						win.Size = new Vector2(780f, Math.Max(win.Size.Y, 440f));
-						win.Position = new Vector2(Mathf.Max(20f, (vp.X - win.Size.X) * 0.5f), Mathf.Max(20f, (vp.Y - win.Size.Y) * 0.5f));
-					}
-				}
+				if (cr.Name == "SettingsModal") ResizeModalWindow(win, 780f, 440f);
+				else if (cr.Name == "FleetEditorModal") ResizeModalWindow(win, 1140f, 520f);
+				else if (cr.Name == "StationEditorModal") ResizeModalWindow(win, 920f, 500f);
+				else if (cr.Name == "TransferModal") ResizeModalWindow(win, 760f, 420f);
 			}
 		}
 
@@ -369,6 +363,20 @@ public partial class WarRoomUX : Node
 				lbl.AddThemeColorOverride("font_color", _pal.Secondary);
 			else if (lbl.Name == "RPLabel")
 				lbl.AddThemeColorOverride("font_color", _pal.Primary);
+		}
+	}
+
+	private void ResizeModalWindow(PanelContainer win, float desiredW, float desiredH)
+	{
+		Vector2 vp = GetViewport().GetVisibleRect().Size;
+		float targetW = Mathf.Min(desiredW, Math.Max(480f, vp.X - 60f));
+		float targetH = Mathf.Min(desiredH, Math.Max(320f, vp.Y - 80f));
+
+		win.CustomMinimumSize = new Vector2(Math.Max(win.CustomMinimumSize.X, targetW), Math.Max(win.CustomMinimumSize.Y, targetH));
+		if (win.Size.X < targetW || win.Size.Y < targetH)
+		{
+			win.Size = new Vector2(Math.Max(win.Size.X, targetW), Math.Max(win.Size.Y, targetH));
+			win.Position = new Vector2(Mathf.Max(20f, (vp.X - win.Size.X) * 0.5f), Mathf.Max(20f, (vp.Y - win.Size.Y) * 0.5f));
 		}
 	}
 

@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Text.Json;
 
 public partial class DashboardUI : Control
@@ -22,6 +23,7 @@ public partial class DashboardUI : Control
 	private FlowContainer _cardsContainer;
 	private FileDialog _loadDialog;
 	private FileDialog _saveDialog;
+	private ConfirmationDialog _clearLogDialog;
 
 	// --- CREATOR PANEL ---
 	private LineEdit _stationNameInput;
@@ -72,6 +74,7 @@ public partial class DashboardUI : Control
 		_historyLog = GetNode<RichTextLabel>("VBoxContainer/HSplitContainer/VBoxContainer/HistoryLog");
 		_historyLog.ScrollFollowing = true;
 		_historyLog.Text = "[b]Campaign initialized.[/b]\n";
+		SetupHistoryHeader();
 
 		_fleetModal = GetNode<FleetEditorModal>("FleetEditorModal");
 		_stationModal = GetNode<StationEditorModal>("StationEditorModal");
@@ -173,6 +176,52 @@ public partial class DashboardUI : Control
 		RefreshUI();
 	}
 
+	private void SetupHistoryHeader()
+	{
+		Node leftPanel = _historyLog.GetParent();
+		int logIndex = _historyLog.GetIndex();
+
+		HBoxContainer header = new HBoxContainer();
+		header.AddThemeConstantOverride("separation", 6);
+
+		Godot.Label title = new Godot.Label
+		{
+			Text = "CAMPAIGN LOG",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			VerticalAlignment = VerticalAlignment.Center
+		};
+		title.AddThemeFontSizeOverride("font_size", 11);
+		title.AddThemeColorOverride("font_color", new Color(0.62f, 0.72f, 0.82f));
+		header.AddChild(title);
+
+		Button clearBtn = new Button
+		{
+			Text = "Clear",
+			TooltipText = "Clear the history console",
+			CustomMinimumSize = new Vector2(54, 24)
+		};
+		clearBtn.AddThemeFontSizeOverride("font_size", 12);
+		header.AddChild(clearBtn);
+
+		leftPanel.AddChild(header);
+		leftPanel.MoveChild(header, logIndex);
+
+		_clearLogDialog = new ConfirmationDialog
+		{
+			Title = "Clear Campaign Log",
+			DialogText = "Clear all entries from the history console?\n(Your campaign state and Undo history will not be affected.)",
+			OkButtonText = "Clear Log"
+		};
+		_clearLogDialog.Confirmed += () =>
+		{
+			_historyLog.Text = "[color=gray]Console cleared.[/color]\n";
+			WarRoomUX.PlayUndoFeedback();
+		};
+		AddChild(_clearLogDialog);
+
+		clearBtn.Pressed += () => _clearLogDialog.PopupCentered(new Vector2I(390, 125));
+	}
+
 	private void SetupTechTreeTab()
 	{
 		Node parent = GetParent();
@@ -259,10 +308,8 @@ public partial class DashboardUI : Control
 
 		_activeLedger = JsonSerializer.Deserialize<CampaignLedger>(lastState);
 		_historyLog.AppendText($"[color=cyan]↩ Reverted to Cycle {_activeLedger.CurrentCycle}.[/color]\n");
-
 		WarRoomUX.PlayUndoFeedback();
 		WarRoomUX.PulseControl(_cycleSpinBox, new Color(1f, 0.8f, 0.35f));
-
 		RefreshUI();
 	}
 
