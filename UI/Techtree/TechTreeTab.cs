@@ -11,6 +11,7 @@ public partial class TechTreeTab : VBoxContainer
 	private CampaignLedger _ledger;
 	private TechNodeData _selectedNode;
 	private bool _editMode = false;
+	private bool _allowEditing = true;
 	private bool _isPopulatingInspector = false;
 
 	// Drag state
@@ -251,6 +252,20 @@ public partial class TechTreeTab : VBoxContainer
 		PopulateInspector();
 	}
 
+	public void SetGameMasterPermissions(bool isGm)
+	{
+		_allowEditing = isGm;
+		if (!_allowEditing && _editMode)
+		{
+			_editMode = false;
+			_selectedNode = null;
+		}
+		if (_modeToggleBtn != null) _modeToggleBtn.Visible = _allowEditing;
+		UpdateModeUI();
+		RedrawCanvas();
+		PopulateInspector();
+	}
+
 	private void UpdateModeUI()
 	{
 		_modeToggleBtn.Text = _editMode ? "Mode: EDITING (Back to Research)" : "Mode: Research (Switch to Edit)";
@@ -481,6 +496,12 @@ public partial class TechTreeTab : VBoxContainer
 			_selectedNode = node;
 			RedrawCanvas();
 			PopulateInspector();
+			return;
+		}
+
+		if (!_allowEditing)
+		{
+			SetStatus("Read-only in Commander view (player research requests coming in 2.2).", new Color(0.75f, 0.85f, 0.95f));
 			return;
 		}
 

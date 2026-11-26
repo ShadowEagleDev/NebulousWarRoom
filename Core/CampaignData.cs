@@ -22,6 +22,7 @@ public class Ship
 public class Fleet
 {
 	public string Name { get; set; } = "New Fleet";
+	public string Owner { get; set; } = "Unassigned";
 	public List<Ship> Ships { get; set; } = new List<Ship>();
 
 	[JsonIgnore] public int TotalMinerals => Ships.Sum(s => s.Minerals);
@@ -113,6 +114,8 @@ public class CampaignLedger
 	public List<Station> Stations { get; set; } = new List<Station>();
 	public List<ShipClassDef> ShipClasses { get; set; } = new List<ShipClassDef>();
 	public List<TechNodeData> TechTree { get; set; } = new List<TechNodeData>();
+	public string CampaignBriefing { get; set; } = "All battlegroups report ready. Check Fleet Logistics and await orders from Command.";
+	public List<PlayerAccount> Accounts { get; set; } = new List<PlayerAccount>();
 
 	public CampaignLedger()
 	{
@@ -128,6 +131,17 @@ public class CampaignLedger
 		if (TechTree.Count == 0)
 		{
 			SeedDefaultTechTree();
+		}
+
+		if (Accounts.Count == 0)
+		{
+			Accounts.Add(new PlayerAccount
+			{
+				Callsign = "Vance",
+				RankTitle = "Commander",
+				AccessCode = "1234",
+				Faction = "Alliance"
+			});
 		}
 	}
 
@@ -258,4 +272,15 @@ public class TechNodeData
 	public float PosX { get; set; } = 40;
 	public float PosY { get; set; } = 40;
 	public List<string> PrerequisiteIds { get; set; } = new List<string>();
+}
+
+// 7. GM-MANAGED PLAYER ACCOUNT
+public class PlayerAccount
+{
+	public string Id { get; set; } = Guid.NewGuid().ToString("N").Substring(0, 8);
+	public string Callsign { get; set; } = "NewCommander";
+	public string RankTitle { get; set; } = "Commander";
+	public string AccessCode { get; set; } = "0000";
+	public string Faction { get; set; } = "Unassigned";
+	public bool IsActive { get; set; } = true;
 }
