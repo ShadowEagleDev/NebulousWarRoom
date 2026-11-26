@@ -5,6 +5,7 @@ using System.Collections.Generic;
 public partial class WarRoomUX : Node
 {
 	public static WarRoomUX Instance { get; private set; }
+	public static Color PrimaryColor => Instance != null ? Instance._pal.Primary : new Color(0.28f, 0.82f, 1.00f);
 
 	private struct ThemePalette
 	{
@@ -305,7 +306,7 @@ public partial class WarRoomUX : Node
 			ApplyCardTheme(node, _pal.Secondary, _iconStation);
 		}
 
-		// 4. Modals (opaque frame + drop shadow + fix SettingsModal clipping)
+		// 4. Modals (opaque frame + drop shadow + auto-center every time they open)
 		if (node is ColorRect cr && cr.Name.ToString().EndsWith("Modal"))
 		{
 			cr.Color = new Color(0.01f, 0.015f, 0.025f, 0.72f);
@@ -318,11 +319,33 @@ public partial class WarRoomUX : Node
 				modalBox.ShadowSize = 18;
 				win.AddThemeStyleboxOverride("panel", modalBox);
 
-				// Give Ship Classes / Rules modal enough width so rows never clip or horizontally scroll
-				if (cr.Name == "SettingsModal") ResizeModalWindow(win, 780f, 440f);
-				else if (cr.Name == "FleetEditorModal") ResizeModalWindow(win, 1140f, 520f);
-				else if (cr.Name == "StationEditorModal") ResizeModalWindow(win, 920f, 500f);
-				else if (cr.Name == "TransferModal") ResizeModalWindow(win, 760f, 420f);
+				Vector2 targetSize = cr.Name.ToString() switch
+				{
+					"SettingsModal" => new Vector2(780f, 440f),
+					"FleetEditorModal" => new Vector2(1140f, 520f),
+					"StationEditorModal" => new Vector2(920f, 500f),
+					"TransferModal" => new Vector2(760f, 440f),
+					_ => Vector2.Zero
+				};
+
+				if (targetSize != Vector2.Zero && _wiredSignalIds.Add(id))
+				{
+					cr.VisibilityChanged += () =>
+					{
+						if (!cr.Visible) return;
+						CenterModalWindow(cr, win, targetSize);
+						Callable.From(() =>
+						{
+							if (IsInstanceValid(cr) && IsInstanceValid(win) && cr.Visible)
+								CenterModalWindow(cr, win, targetSize);
+						}).CallDeferred();
+					};
+				}
+
+				if (targetSize != Vector2.Zero)
+				{
+					CenterModalWindow(cr, win, targetSize);
+				}
 			}
 		}
 
@@ -366,18 +389,30 @@ public partial class WarRoomUX : Node
 		}
 	}
 
-	private void ResizeModalWindow(PanelContainer win, float desiredW, float desiredH)
+	private void CenterModalWindow(ColorRect backdrop, PanelContainer win, Vector2 desiredSize)
 	{
-		Vector2 vp = GetViewport().GetVisibleRect().Size;
-		float targetW = Mathf.Min(desiredW, Math.Max(480f, vp.X - 60f));
-		float targetH = Mathf.Min(desiredH, Math.Max(320f, vp.Y - 80f));
+		Vector2 bounds = backdrop.Size.X > 100f && backdrop.Size.Y > 100f
+			? backdrop.Size
+			: GetViewport().GetVisibleRect().Size;
 
-		win.CustomMinimumSize = new Vector2(Math.Max(win.CustomMinimumSize.X, targetW), Math.Max(win.CustomMinimumSize.Y, targetH));
-		if (win.Size.X < targetW || win.Size.Y < targetH)
-		{
-			win.Size = new Vector2(Math.Max(win.Size.X, targetW), Math.Max(win.Size.Y, targetH));
-			win.Position = new Vector2(Mathf.Max(20f, (vp.X - win.Size.X) * 0.5f), Mathf.Max(20f, (vp.Y - win.Size.Y) * 0.5f));
-		}
+		float targetW = Mathf.Min(desiredSize.X, Math.Max(480f, bounds.X - 48f));
+		float targetH = Mathf.Min(desiredSize.Y, Math.Max(320f, bounds.Y - 48f));
+
+		win.AnchorLeft = 0f;
+		win.AnchorTop = 0f;
+		win.AnchorRight = 0f;
+		win.AnchorBottom = 0f;
+
+		win.CustomMinimumSize = new Vector2(targetW, targetH);
+		Vector2 minCombined = win.GetCombinedMinimumSize();
+		float finalW = Mathf.Min(Math.Max(targetW, minCombined.X), bounds.X - 24f);
+		float finalH = Mathf.Min(Math.Max(targetH, minCombined.Y), bounds.Y - 24f);
+
+		win.Size = new Vector2(finalW, finalH);
+		win.Position = new Vector2(
+			Mathf.Max(12f, (bounds.X - finalW) * 0.5f),
+			Mathf.Max(12f, (bounds.Y - finalH) * 0.5f)
+		);
 	}
 
 	private void StyleClassEditRow(ClassEditRow row)

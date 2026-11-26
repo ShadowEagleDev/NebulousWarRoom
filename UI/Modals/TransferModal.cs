@@ -1,11 +1,14 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.Reflection.Emit;
 
 public partial class TransferModal : ColorRect
 {
 	public Action OnTransferComplete;
 	public Action OnCancelRequested;
+
+	private enum FlowState { Idle, Ready, Blocked }
 
 	private CampaignLedger _ledger;
 
@@ -15,10 +18,13 @@ public partial class TransferModal : ColorRect
 	private SpinBox _minBox, _gasBox, _compBox, _fuelBox;
 	private Button _transferBtn, _cancelBtn;
 
-	// Code-generated readouts (no .tscn edits needed)
+	// Code-generated readouts & animated flow arrow
 	private RichTextLabel _sourceInfoLabel;
 	private RichTextLabel _destInfoLabel;
 	private RichTextLabel _statusLabel;
+	private Control _flowArrow;
+	private float _arrowPhase = 0f;
+	private FlowState _flowState = FlowState.Idle;
 
 	private readonly List<object> _entityMap = new List<object>();
 	private bool _isDragging = false;
@@ -43,6 +49,7 @@ public partial class TransferModal : ColorRect
 		_fuelBox.MaxValue = 999999;
 
 		BuildReadoutUI();
+		BuildAnimatedArrow();
 
 		_windowNode.GuiInput += OnWindowGuiInput;
 		_cancelBtn.Pressed += () => OnCancelRequested?.Invoke();
@@ -57,6 +64,103 @@ public partial class TransferModal : ColorRect
 		_fuelBox.ValueChanged += (_) => UpdateReadouts(clampInputsToSource: false);
 	}
 
+	public override void _Process(double delta)
+	{
+		if (!Visible || _flowArrow == null) return;
+
+		float speed = _flowState switch
+		{
+			FlowState.Ready => 3.2f,
+			FlowState.Idle => 1.35f,
+			_ => 0.9f
+		};
+
+		_arrowPhase += (float)delta * speed;
+		_flowArrow.QueueRedraw();
+	}
+
+	private void BuildAnimatedArrow()
+	{
+		Node selectorsBox = GetNode("Window/VBoxContainer/SelectorsBox");
+		Control sourceBox = GetNode<Control>("Window/VBoxContainer/SelectorsBox/SourceBox");
+		Control destBox = GetNode<Control>("Window/VBoxContainer/SelectorsBox/DestBox");
+
+		sourceBox.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+		destBox.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+
+		// Hide the old static "===>" Label
+		foreach (Node child in selectorsBox.GetChildren())
+		{
+			if (child is Godot.Label oldArrow)
+				oldArrow.Visible = false;
+		}
+
+		_flowArrow = new Control
+		{
+			Name = "AnimatedFlowArrow",
+			CustomMinimumSize = new Vector2(68, 44),
+			SizeFlagsVertical = SizeFlags.ExpandFill,
+			MouseFilter = MouseFilterEnum.Ignore
+		};
+		_flowArrow.Draw += OnFlowArrowDraw;
+
+		selectorsBox.AddChild(_flowArrow);
+		selectorsBox.MoveChild(_flowArrow, destBox.GetIndex());
+	}
+
+	private void OnFlowArrowDraw()
+	{
+		Vector2 sz = _flowArrow.Size;
+		if (sz.X <= 1f || sz.Y <= 1f) return;
+
+		const int segments = 4;
+		float spacing = 12f;
+		float chevronW = 7f;
+		float chevronH = 10f;
+		float totalW = (segments - 1) * spacing + chevronW;
+
+		float startX = (sz.X - totalW) * 0.5f;
+		// Slightly below midpoint to align cleanly between the dropdowns & stock panels
+		float centerY = sz.Y * 0.54f;
+
+		Color baseColor = _flowState switch
+		{
+			FlowState.Ready => new Color(0.32f, 0.94f, 0.54f),
+			FlowState.Blocked => new Color(0.95f, 0.36f, 0.36f),
+			_ => WarRoomUX.PrimaryColor
+		};
+
+		for (int i = 0; i < segments; i++)
+		{
+			float intensity;
+			if (_flowState == FlowState.Blocked)
+			{
+				intensity = 0.25f + 0.12f * Mathf.Sin(_arrowPhase * 2.5f);
+			}
+			else
+			{
+				// Smooth traveling pulse moving left -> right across the 4 chevrons
+				float wavePos = (_arrowPhase % (segments + 1.4f)) - 0.7f;
+				float dist = Mathf.Abs(i - wavePos);
+				float pulse = Mathf.Clamp(1f - dist * 0.65f, 0f, 1f);
+				intensity = _flowState == FlowState.Ready
+					? 0.22f + 0.78f * pulse
+					: 0.16f + 0.52f * pulse;
+			}
+
+			Color segCol = new Color(baseColor.R, baseColor.G, baseColor.B, intensity);
+			float x = startX + i * spacing;
+
+			Vector2 top = new Vector2(x, centerY - chevronH);
+			Vector2 tip = new Vector2(x + chevronW, centerY);
+			Vector2 bot = new Vector2(x, centerY + chevronH);
+
+			float thickness = _flowState == FlowState.Ready ? 2.6f : 2.1f;
+			_flowArrow.DrawLine(top, tip, segCol, thickness, true);
+			_flowArrow.DrawLine(tip, bot, segCol, thickness, true);
+		}
+	}
+
 	private void BuildReadoutUI()
 	{
 		_sourceInfoLabel = InjectInfoBox(_sourceSelector.GetParent());
@@ -68,9 +172,9 @@ public partial class TransferModal : ColorRect
 		_statusLabel = new RichTextLabel
 		{
 			BbcodeEnabled = true,
-			FitContent = true,
+			FitContent = false,
 			ScrollActive = false,
-			CustomMinimumSize = new Vector2(0, 24),
+			CustomMinimumSize = new Vector2(0, 26),
 			MouseFilter = MouseFilterEnum.Ignore
 		};
 		mainVBox.AddChild(_statusLabel);
@@ -81,7 +185,7 @@ public partial class TransferModal : ColorRect
 	{
 		PanelContainer panel = new PanelContainer
 		{
-			CustomMinimumSize = new Vector2(290, 74),
+			CustomMinimumSize = new Vector2(290, 84),
 			SizeFlagsHorizontal = SizeFlags.ExpandFill,
 			MouseFilter = MouseFilterEnum.Ignore
 		};
@@ -89,9 +193,11 @@ public partial class TransferModal : ColorRect
 		RichTextLabel rtl = new RichTextLabel
 		{
 			BbcodeEnabled = true,
-			FitContent = true,
+			FitContent = false,
 			ScrollActive = false,
 			AutowrapMode = TextServer.AutowrapMode.WordSmart,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			SizeFlagsVertical = SizeFlags.ExpandFill,
 			MouseFilter = MouseFilterEnum.Ignore
 		};
 		rtl.AddThemeFontSizeOverride("normal_font_size", 13);
@@ -113,13 +219,6 @@ public partial class TransferModal : ColorRect
 	public void SetupModal(CampaignLedger ledger)
 	{
 		_ledger = ledger;
-
-		Vector2 screenSize = GetViewportRect().Size;
-		Vector2 winSize = new Vector2(Math.Max(_windowNode.Size.X, 760f), Math.Max(_windowNode.Size.Y, 440f));
-		_windowNode.Position = new Vector2(
-			Mathf.Max(20f, (screenSize.X - winSize.X) / 2f),
-			Mathf.Max(20f, (screenSize.Y - winSize.Y) / 2f)
-		);
 
 		_minBox.SetValueNoSignal(0);
 		_gasBox.SetValueNoSignal(0);
@@ -158,6 +257,7 @@ public partial class TransferModal : ColorRect
 			_sourceInfoLabel.Text = "[color=#8899aa]No stations or fleets available.[/color]";
 			_destInfoLabel.Text = "[color=#8899aa]No stations or fleets available.[/color]";
 			_statusLabel.Text = "";
+			_flowState = FlowState.Blocked;
 			_transferBtn.Disabled = true;
 			return;
 		}
@@ -165,7 +265,6 @@ public partial class TransferModal : ColorRect
 		object source = _entityMap[_sourceSelector.Selected];
 		object dest = _entityMap[_destSelector.Selected];
 
-		// Clamp SpinBox ceilings to what the source actually owns
 		GetStored(source, out int sM, out int sG, out int sC, out int sF);
 		_minBox.MaxValue = sM;
 		_gasBox.MaxValue = sG;
@@ -189,10 +288,10 @@ public partial class TransferModal : ColorRect
 		_sourceInfoLabel.Text = FormatEntitySummary(source, -reqM, -reqG, -reqC, -reqF);
 		_destInfoLabel.Text = FormatEntitySummary(dest, reqM, reqG, reqC, reqF);
 
-		// Validate transfer state
 		if (_sourceSelector.Selected == _destSelector.Selected)
 		{
 			_statusLabel.Text = "[color=#ffbb44]Select two different entities to transfer resources.[/color]";
+			_flowState = FlowState.Blocked;
 			_transferBtn.Disabled = true;
 			return;
 		}
@@ -201,6 +300,7 @@ public partial class TransferModal : ColorRect
 		if (!string.IsNullOrEmpty(capError))
 		{
 			_statusLabel.Text = $"[color=#ff6666]{capError}[/color]";
+			_flowState = FlowState.Blocked;
 			_transferBtn.Disabled = true;
 			return;
 		}
@@ -208,11 +308,13 @@ public partial class TransferModal : ColorRect
 		if (totalReq == 0)
 		{
 			_statusLabel.Text = "[color=#8899aa]Enter resource amounts to transfer.[/color]";
+			_flowState = FlowState.Idle;
 			_transferBtn.Disabled = true;
 			return;
 		}
 
 		_statusLabel.Text = $"[color=#55ee88]Ready to transfer {totalReq} total units.[/color]";
+		_flowState = FlowState.Ready;
 		_transferBtn.Disabled = false;
 	}
 
@@ -342,7 +444,6 @@ public partial class TransferModal : ColorRect
 		if (reqMin + reqGas + reqComp + reqFuel <= 0) return;
 		if (!string.IsNullOrEmpty(CheckDestinationCapacity(dest, reqMin, reqGas, reqComp, reqFuel))) return;
 
-		// 1. DEDUCT FROM SOURCE
 		if (source is Station sSource)
 		{
 			sSource.StoredMinerals -= reqMin;
@@ -355,7 +456,6 @@ public partial class TransferModal : ColorRect
 			RemoveFromFleet(fSource, reqMin, reqGas, reqComp, reqFuel);
 		}
 
-		// 2. ADD TO DESTINATION
 		if (dest is Station sDest)
 		{
 			sDest.StoredMinerals += reqMin;
@@ -370,8 +470,6 @@ public partial class TransferModal : ColorRect
 
 		OnTransferComplete?.Invoke();
 	}
-
-	// --- SMART DISTRIBUTION LOGIC ---
 
 	private void RemoveFromFleet(Fleet fleet, int m, int g, int c, int f)
 	{
