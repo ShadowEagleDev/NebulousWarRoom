@@ -15,6 +15,7 @@ public partial class AccountManagerModal : ColorRect
 	private VBoxContainer _onlineList;
 
 	private TextEdit _briefingInput;
+	private CheckBox _allowResearchCheck;
 	private VBoxContainer _accountsList;
 
 	private LineEdit _newCallsignInput;
@@ -100,6 +101,18 @@ public partial class AccountManagerModal : ColorRect
 		_hostToggleBtn.Pressed += OnToggleHosting;
 		serverRow.AddChild(_hostToggleBtn);
 		root.AddChild(serverRow);
+
+		_allowResearchCheck = new CheckBox
+		{
+			Text = "Allow Commanders to spend Global RP on Tech Tree nodes"
+		};
+		_allowResearchCheck.Toggled += (on) =>
+		{
+			if (_ledger == null) return;
+			_ledger.AllowPlayerResearch = on;
+			OnAccountsUpdated?.Invoke();
+		};
+		root.AddChild(_allowResearchCheck);
 
 		// Main Split: Left = Accounts & Briefing, Right = Connected Peers
 		HSplitContainer split = new HSplitContainer
@@ -237,6 +250,7 @@ public partial class AccountManagerModal : ColorRect
 		_ledger = ledger;
 		_ledger.Accounts ??= new List<PlayerAccount>();
 		_briefingInput.Text = _ledger.CampaignBriefing ?? "";
+		_allowResearchCheck.SetPressedNoSignal(_ledger.AllowPlayerResearch);
 		_portSpin.Value = NetworkManager.Instance.ActivePort;
 
 		Vector2 vp = GetViewportRect().Size;

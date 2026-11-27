@@ -508,6 +508,13 @@ public partial class WarRoomUX : Node
 
 	public static void PlayUndoFeedback() => Instance?._audio?.PlayUndo();
 	public static void PlayResearchFeedback() => Instance?._audio?.PlayResearch();
+	public static void PlayUplinkRising() => Instance?._audio?.PlayUplinkRising();
+	public static void PlayPeerJoined() => Instance?._audio?.PlayPeerJoined();
+	public static void PlayNotifyFeedback() => Instance?._audio?.PlayNotify();
+	public static void PlayTradeIncoming() => Instance?._audio?.PlayTradeIncoming();
+	public static void PlayConfirmFeedback() => Instance?._audio?.PlayConfirm();
+	public static void PlayCancelFeedback() => Instance?._audio?.PlayCancel();
+	public static void PlayAlertFeedback() => Instance?._audio?.PlayAlert();
 
 	public static void PulseControl(Control ctrl, Color flashColor)
 	{

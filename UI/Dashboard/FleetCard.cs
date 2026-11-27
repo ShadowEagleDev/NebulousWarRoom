@@ -3,7 +3,6 @@ using System;
 
 public partial class FleetCard : PanelContainer
 {
-	// Shouts to the Dashboard to open the Editor!
 	public Action<Fleet> OnEditRequested;
 	private Fleet _myFleet;
 
@@ -13,8 +12,6 @@ public partial class FleetCard : PanelContainer
 	private Godot.Label _resourceLabel;
 	private Godot.Label _fuelLabel;
 	private VBoxContainer _shipRowsContainer;
-
-	// The invisible button covering the card
 	private Button _editOverlayBtn;
 
 	public override void _Ready()
@@ -23,20 +20,34 @@ public partial class FleetCard : PanelContainer
 		_resourceLabel = GetNode<Godot.Label>("VBoxContainer/HBoxContainer/ResourceLabel");
 		_fuelLabel = GetNode<Godot.Label>("VBoxContainer/HBoxContainer/FuelLabel");
 		_shipRowsContainer = GetNode<VBoxContainer>("VBoxContainer/ShipRowsContainer");
-
 		_editOverlayBtn = GetNode<Button>("EditOverlayBtn");
 
-		// When you click anywhere on the card, request the Edit pop-up!
-		_editOverlayBtn.Pressed += () =>
-		{
-			OnEditRequested?.Invoke(_myFleet);
-		};
+		_editOverlayBtn.Pressed += () => OnEditRequested?.Invoke(_myFleet);
 	}
 
-	public void SetupCard(Fleet fleetData)
+	public void SetupCard(Fleet fleetData, bool isOwnedByLocalCommander = false)
 	{
 		_myFleet = fleetData;
-		_nameLabel.Text = fleetData.Name;
+
+		string ownerTag = string.IsNullOrWhiteSpace(fleetData.Owner) || fleetData.Owner == "Unassigned"
+			? ""
+			: $"  [{fleetData.Owner}]";
+
+		_nameLabel.Text = isOwnedByLocalCommander
+			? $"★ {fleetData.Name}{ownerTag}"
+			: $"{fleetData.Name}{ownerTag}";
+
+		if (isOwnedByLocalCommander)
+		{
+			_nameLabel.AddThemeColorOverride("font_color", WarRoomUX.PrimaryColor);
+			_editOverlayBtn.TooltipText = "Click to update ship loadout / ammo notes";
+		}
+		else
+		{
+			_nameLabel.RemoveThemeColorOverride("font_color");
+			_editOverlayBtn.TooltipText = "";
+		}
+
 		_resourceLabel.Text = $"Min: {fleetData.TotalMinerals} | Gas: {fleetData.TotalGas} | Comp: {fleetData.TotalComponents}";
 		_fuelLabel.Text = $"Fuel: {fleetData.TotalFuel}";
 
@@ -50,7 +61,6 @@ public partial class FleetCard : PanelContainer
 		{
 			ShipRow newRow = _shipRowScene.Instantiate<ShipRow>();
 			_shipRowsContainer.AddChild(newRow);
-
 			newRow.SetupRow(ship);
 		}
 	}

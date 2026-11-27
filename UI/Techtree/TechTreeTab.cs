@@ -7,6 +7,7 @@ public partial class TechTreeTab : VBoxContainer
 {
 	public Action OnBeforeMutate;
 	public Action<string> OnLedgerChanged;
+	public Action OnSilentSync;
 
 	private CampaignLedger _ledger;
 	private TechNodeData _selectedNode;
@@ -19,6 +20,8 @@ public partial class TechTreeTab : VBoxContainer
 	private Vector2 _rawDragPos;
 	private bool _didDrag = false;
 	private bool _isPanning = false;
+	private ConfirmationDialog _researchConfirmDialog;
+	private TechNodeData _pendingResearchNode;
 
 	private const float CardWidth = 210f;
 	private const float CardHeight = 96f;
@@ -53,6 +56,14 @@ public partial class TechTreeTab : VBoxContainer
 		BuildTopBar();
 		BuildMainArea();
 		UpdateModeUI();
+
+		_researchConfirmDialog = new ConfirmationDialog
+		{
+			Title = "Confirm Technology Research",
+			OkButtonText = "Confirm Research"
+		};
+		_researchConfirmDialog.Confirmed += OnConfirmClientResearch;
+		AddChild(_researchConfirmDialog);
 	}
 
 	private void BuildTopBar()
@@ -160,6 +171,7 @@ public partial class TechTreeTab : VBoxContainer
 			if (_isPopulatingInspector || _selectedNode == null) return;
 			_selectedNode.Name = t;
 			RedrawCanvas();
+			OnSilentSync?.Invoke();
 		};
 		_inspectorFields.AddChild(_nameInput);
 
@@ -169,7 +181,9 @@ public partial class TechTreeTab : VBoxContainer
 		{
 			if (_isPopulatingInspector || _selectedNode == null) return;
 			_selectedNode.Category = t;
+			
 			RedrawCanvas();
+			OnSilentSync?.Invoke();
 		};
 		_inspectorFields.AddChild(_categoryInput);
 
@@ -179,7 +193,9 @@ public partial class TechTreeTab : VBoxContainer
 		{
 			if (_isPopulatingInspector || _selectedNode == null) return;
 			_selectedNode.RpCost = (int)v;
+			
 			RedrawCanvas();
+			OnSilentSync?.Invoke();
 		};
 		_inspectorFields.AddChild(_costInput);
 
@@ -187,8 +203,10 @@ public partial class TechTreeTab : VBoxContainer
 		_unlockedCheck.Toggled += (on) =>
 		{
 			if (_isPopulatingInspector || _selectedNode == null) return;
+			OnBeforeMutate?.Invoke();
 			_selectedNode.IsUnlocked = on;
 			RedrawCanvas();
+			OnSilentSync?.Invoke();
 		};
 		_inspectorFields.AddChild(_unlockedCheck);
 
@@ -202,7 +220,9 @@ public partial class TechTreeTab : VBoxContainer
 		{
 			if (_isPopulatingInspector || _selectedNode == null) return;
 			_selectedNode.Description = _descInput.Text;
+			
 			RedrawCanvas();
+			OnSilentSync?.Invoke();
 		};
 		_inspectorFields.AddChild(_descInput);
 
@@ -443,6 +463,8 @@ public partial class TechTreeTab : VBoxContainer
 					float minX = Math.Max(_canvas.CustomMinimumSize.X, _dragNode.PosX + CardWidth + 120f);
 					float minY = Math.Max(_canvas.CustomMinimumSize.Y, _dragNode.PosY + CardHeight + 120f);
 					_canvas.CustomMinimumSize = new Vector2(minX, minY);
+
+					OnSilentSync?.Invoke();
 				}
 				_dragNode = null;
 			}
@@ -499,12 +521,6 @@ public partial class TechTreeTab : VBoxContainer
 			return;
 		}
 
-		if (!_allowEditing)
-		{
-			SetStatus("Read-only in Commander view (player research requests coming in 2.2).", new Color(0.75f, 0.85f, 0.95f));
-			return;
-		}
-
 		// Research Mode
 		if (node.IsUnlocked)
 		{
@@ -528,14 +544,40 @@ public partial class TechTreeTab : VBoxContainer
 			return;
 		}
 
+		// Commander Client -> confirm dialog before sending GM-validated RPC
+		if (!_allowEditing)
+		{
+			if (!_ledger.AllowPlayerResearch)
+			{
+				SetStatus("Tech Tree unlocks are currently restricted to the Game Master.", new Color(1f, 0.75f, 0.35f));
+				return;
+			}
+
+			_pendingResearchNode = node;
+			int remainingRp = _ledger.GlobalRP - node.RpCost;
+			_researchConfirmDialog.DialogText =
+				$"Submit research order for '{node.Name}'?\n\nCost: {node.RpCost} Global RP  (Remaining: {remainingRp} RP)";
+			_researchConfirmDialog.PopupCentered(new Vector2I(420, 145));
+			return;
+		}
+
 		OnBeforeMutate?.Invoke();
 		_ledger.GlobalRP -= node.RpCost;
 		node.IsUnlocked = true;
-
 		WarRoomUX.PlayResearchFeedback();
 
 		SetStatus($"Researched {node.Name} (-{node.RpCost} RP)!", new Color(0.35f, 1f, 0.5f));
 		OnLedgerChanged?.Invoke($"[color=lime]- Researched Tech: {node.Name} (-{node.RpCost} RP).[/color]");
+	}
+
+	private void OnConfirmClientResearch()
+	{
+		if (_pendingResearchNode == null) return;
+		TechNodeData node = _pendingResearchNode;
+		_pendingResearchNode = null;
+
+		SetStatus($"Submitting research request for {node.Name}...", new Color(0.45f, 0.85f, 1f));
+		NetworkManager.Instance?.RequestResearchTech(node.Id);
 	}
 
 	private void OnCanvasDraw()
@@ -644,6 +686,7 @@ public partial class TechTreeTab : VBoxContainer
 					_selectedNode.PrerequisiteIds.Remove(candidateId);
 
 				RedrawCanvas();
+				OnSilentSync?.Invoke();
 			};
 			_prereqList.AddChild(cb);
 		}
@@ -672,6 +715,7 @@ public partial class TechTreeTab : VBoxContainer
 		_ledger.TechTree.Add(newNode);
 		_selectedNode = newNode;
 		RedrawCanvas();
+		OnSilentSync?.Invoke();
 		PopulateInspector();
 	}
 
@@ -689,6 +733,7 @@ public partial class TechTreeTab : VBoxContainer
 
 		_selectedNode = null;
 		RedrawCanvas();
+		OnSilentSync?.Invoke();
 		PopulateInspector();
 	}
 
@@ -713,6 +758,7 @@ public partial class TechTreeTab : VBoxContainer
 		}
 
 		RedrawCanvas();
+		OnSilentSync?.Invoke();
 	}
 
 	private int GetDepth(TechNodeData node)

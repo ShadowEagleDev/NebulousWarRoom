@@ -21,9 +21,13 @@ public partial class DashboardUI : Control
 	private Button _loadBtn;
 	private Button _settingsBtn;
 	private Button _transferBtn;
+	private Button _tradesBtn;
 	private Button _commsBtn;
+
 	private Godot.Label _creditsLabel;
+	private SpinBox _creditsSpinBox;
 	private Godot.Label _rpLabel;
+	private SpinBox _rpSpinBox;
 	private Godot.Label _roleBadgeLabel;
 
 	// --- MAIN CONTAINERS & DIALOGS ---
@@ -47,6 +51,7 @@ public partial class DashboardUI : Control
 	private TechTreeTab _techTreeTab;
 	private LoginOverlay _loginOverlay;
 	private AccountManagerModal _accountModal;
+	private TradeReviewModal _tradeReviewModal;
 
 	// --- UNDO STACK ---
 	private readonly List<string> _undoHistory = new List<string>();
@@ -71,6 +76,7 @@ public partial class DashboardUI : Control
 		_transferBtn = GetNode<Button>("VBoxContainer/HBoxContainer/TransferBtn");
 
 		SetupCycleAndUndoControls(_advanceBtn);
+		SetupResourceEditControls();
 		SetupCommsControls();
 
 		_cardsContainer = GetNode<FlowContainer>("VBoxContainer/HSplitContainer/ScrollContainer/CardsContainer");
@@ -109,7 +115,8 @@ public partial class DashboardUI : Control
 			_activeLedger = CpgnSaveManager.LoadCampaign(path);
 			_undoHistory.Clear();
 			_historyLog.AppendText($"[color=gray]Loaded campaign at Cycle {_activeLedger.CurrentCycle}.[/color]\n");
-			SyncAndRefresh();
+			NetworkManager.Instance?.BroadcastCampaignLoaded(_activeLedger);
+			RefreshUI();
 		};
 
 		// --- WIRE SETTINGS MODAL ---
@@ -131,10 +138,27 @@ public partial class DashboardUI : Control
 		_fleetModal.OnCancelRequested += () => _fleetModal.Visible = false;
 		_fleetModal.OnSaveRequested += (oldFleet, newFleet) =>
 		{
+			_fleetModal.Visible = false;
+
+			if (NetworkManager.Instance != null && NetworkManager.Instance.IsClient)
+			{
+				List<ShipLoadoutEntry> updates = new List<ShipLoadoutEntry>();
+				for (int i = 0; i < newFleet.Ships.Count; i++)
+				{
+					updates.Add(new ShipLoadoutEntry
+					{
+						Index = i,
+						ShipName = newFleet.Ships[i].Name,
+						AmmoLoad = newFleet.Ships[i].AmmoLoad ?? ""
+					});
+				}
+				NetworkManager.Instance.RequestUpdateFleetLoadouts(oldFleet.Name, updates);
+				return;
+			}
+
 			SaveUndoSnapshot();
 			int index = _activeLedger.Fleets.FindIndex(f => f == oldFleet || f.Name == oldFleet.Name);
 			if (index != -1) _activeLedger.Fleets[index] = newFleet;
-			_fleetModal.Visible = false;
 			SyncAndRefresh();
 		};
 		_fleetModal.OnDeleteFleetRequested += (fleet) =>
@@ -191,9 +215,56 @@ public partial class DashboardUI : Control
 		RefreshUI();
 	}
 
+	private void SetupResourceEditControls()
+	{
+		Node statusBar = _creditsLabel.GetParent();
+
+		_creditsSpinBox = new SpinBox
+		{
+			MinValue = 0,
+			MaxValue = 999999999,
+			Step = 100,
+			Rounded = true,
+			CustomMinimumSize = new Vector2(120, 0)
+		};
+		_creditsSpinBox.ValueChanged += (val) =>
+		{
+			_activeLedger.GlobalCredits = (int)val;
+			NetworkManager.Instance?.BroadcastLedger(_activeLedger, emitDiffNotifications: false);
+		};
+		statusBar.AddChild(_creditsSpinBox);
+		statusBar.MoveChild(_creditsSpinBox, _creditsLabel.GetIndex() + 1);
+
+		_rpSpinBox = new SpinBox
+		{
+			MinValue = 0,
+			MaxValue = 9999999,
+			Step = 5,
+			Rounded = true,
+			CustomMinimumSize = new Vector2(96, 0)
+		};
+		_rpSpinBox.ValueChanged += (val) =>
+		{
+			_activeLedger.GlobalRP = (int)val;
+			_techTreeTab?.Refresh(_activeLedger);
+			NetworkManager.Instance?.BroadcastLedger(_activeLedger, emitDiffNotifications: false);
+		};
+		statusBar.AddChild(_rpSpinBox);
+		statusBar.MoveChild(_rpSpinBox, _rpLabel.GetIndex() + 1);
+	}
+
 	private void SetupCommsControls()
 	{
 		Node topBar = _cycleLabel.GetParent();
+
+		_tradesBtn = new Button
+		{
+			Name = "TradesBtn",
+			Text = "Trades (0)",
+			Visible = false
+		};
+		_tradesBtn.Pressed += () => _tradeReviewModal?.OpenInbox();
+		topBar.AddChild(_tradesBtn);
 
 		_commsBtn = new Button
 		{
@@ -217,26 +288,76 @@ public partial class DashboardUI : Control
 	{
 		if (NetworkManager.Instance == null)
 		{
-			GD.PrintErr("NetworkManager Autoload not found! Register res://Core/NetworkManager.cs in Project Settings -> Autoload.");
+			GD.PrintErr("NetworkManager Autoload not found!");
 			return;
 		}
 
 		NetworkManager.Instance.LedgerProvider = () => _activeLedger;
+		NetworkManager.Instance.OnBeforeHostMutation += SaveUndoSnapshot;
+		NetworkManager.Instance.OnHostLedgerMutated += SyncAndRefresh;
 		NetworkManager.Instance.OnSessionChanged += ApplyRolePermissions;
 		NetworkManager.Instance.OnPeersChanged += UpdateCommsBadge;
+		NetworkManager.Instance.OnPendingTradesChanged += UpdateTradesBadge;
 		NetworkManager.Instance.OnLogMessage += (msg) => _historyLog.AppendText(msg + "\n");
+
 		NetworkManager.Instance.OnLedgerReceived += (json) =>
 		{
 			_activeLedger = JsonSerializer.Deserialize<CampaignLedger>(json);
-			_historyLog.AppendText($"[color=#66ccff]Synced live update from High Command (Cycle {_activeLedger.CurrentCycle}).[/color]\n");
 			RefreshUI();
+		};
+
+		NetworkManager.Instance.OnCycleReportReceived += (lines, hasWarning) =>
+		{
+			foreach (string line in lines)
+				_historyLog.AppendText(line + "\n");
+
+			WarRoomUX.TriggerTurnFeedback(hasWarning);
+			WarRoomUX.PulseControl(_cycleSpinBox, hasWarning ? new Color(1f, 0.55f, 0.35f) : new Color(0.4f, 0.95f, 1f));
+		};
+
+		NetworkManager.Instance.OnServerNotification += (bbcode, soundType) =>
+		{
+			_historyLog.AppendText(bbcode + "\n");
+			switch (soundType)
+			{
+				case "join": WarRoomUX.PlayPeerJoined(); break;
+				case "research": WarRoomUX.PlayResearchFeedback(); break;
+				case "undo":
+					WarRoomUX.PlayUndoFeedback();
+					WarRoomUX.PulseControl(_cycleSpinBox, new Color(1f, 0.8f, 0.35f));
+					break;
+				case "confirm": WarRoomUX.PlayConfirmFeedback(); break;
+				case "cancel": WarRoomUX.PlayCancelFeedback(); break;
+				case "alert": WarRoomUX.PlayAlertFeedback(); break;
+				default: WarRoomUX.PlayNotifyFeedback(); break;
+			}
+		};
+
+		NetworkManager.Instance.OnActionFeedback += (ok, msg) =>
+		{
+			string color = ok ? "#55ee88" : "#ff6666";
+			_historyLog.AppendText($"[color={color}]{msg}[/color]\n");
+			if (ok) WarRoomUX.PlayResearchFeedback();
+			else WarRoomUX.PlayAlertFeedback();
 		};
 
 		Node sceneRoot = GetTree().CurrentScene;
 
 		_accountModal = new AccountManagerModal();
-		_accountModal.OnAccountsUpdated += () => NetworkManager.Instance.BroadcastLedger(_activeLedger);
+		_accountModal.OnAccountsUpdated += () => NetworkManager.Instance.BroadcastLedger(_activeLedger, emitDiffNotifications: false);
 		sceneRoot.AddChild(_accountModal);
+
+		_tradeReviewModal = new TradeReviewModal();
+		sceneRoot.AddChild(_tradeReviewModal);
+
+		NetworkManager.Instance.OnTradeOfferReceived += (_) =>
+		{
+			UpdateTradesBadge();
+			if (NetworkManager.Instance.IsHosting && !_tradeReviewModal.Visible)
+			{
+				_tradeReviewModal.OpenInbox();
+			}
+		};
 
 		_loginOverlay = new LoginOverlay();
 		_loginOverlay.OnEnterCommandDeck += () =>
@@ -245,6 +366,20 @@ public partial class DashboardUI : Control
 			RefreshUI();
 		};
 		sceneRoot.AddChild(_loginOverlay);
+	}
+
+	private void UpdateTradesBadge()
+	{
+		if (_tradesBtn == null || NetworkManager.Instance == null) return;
+		int count = NetworkManager.Instance.PendingTrades.Count;
+		bool show = NetworkManager.Instance.IsHosting && count > 0;
+		_tradesBtn.Visible = show;
+		if (show)
+		{
+			_tradesBtn.Text = $"Trades ({count})";
+			_tradesBtn.AddThemeColorOverride("font_color", new Color(1f, 0.82f, 0.32f));
+			WarRoomUX.PulseControl(_tradesBtn, new Color(1f, 0.9f, 0.4f));
+		}
 	}
 
 	private void OnCommsPressed()
@@ -267,18 +402,19 @@ public partial class DashboardUI : Control
 		if (NetworkManager.Instance == null) return;
 		bool isGm = NetworkManager.Instance.IsGameMaster;
 
-		// Lock/hide GM-only Dashboard controls for Commander clients
 		_cycleSpinBox.Editable = isGm;
+		_creditsSpinBox.Visible = isGm;
+		_rpSpinBox.Visible = isGm;
+
 		_undoBtn.Visible = isGm;
 		_advanceBtn.Visible = isGm;
 		_saveBtn.Visible = isGm;
 		_loadBtn.Visible = isGm;
 		_settingsBtn.Visible = isGm;
-		_transferBtn.Visible = isGm; // Player-scoped RPC transfers unlock in 2.2
+		_transferBtn.Visible = true;
 		_stationCreatorRow.Visible = isGm;
 		_fleetCreatorRow.Visible = isGm;
 
-		// Hide XML Save Editor tab from Commander clients
 		TabContainer tabs = FindParentTabContainer();
 		if (tabs != null && tabs.GetTabCount() > 1)
 		{
@@ -290,7 +426,9 @@ public partial class DashboardUI : Control
 		}
 
 		_techTreeTab?.SetGameMasterPermissions(isGm);
+		UpdateTradesBadge();
 		UpdateCommsBadge();
+		RefreshUI();
 	}
 
 	private void UpdateCommsBadge()
@@ -384,6 +522,7 @@ public partial class DashboardUI : Control
 			tabContainer.AddChild(_techTreeTab);
 
 			_techTreeTab.OnBeforeMutate += SaveUndoSnapshot;
+			_techTreeTab.OnSilentSync += () => NetworkManager.Instance?.BroadcastLedger(_activeLedger);
 			_techTreeTab.OnLedgerChanged += (msg) =>
 			{
 				if (!string.IsNullOrEmpty(msg))
@@ -418,7 +557,7 @@ public partial class DashboardUI : Control
 		_cycleSpinBox.ValueChanged += (val) =>
 		{
 			_activeLedger.CurrentCycle = (int)val;
-			NetworkManager.Instance?.BroadcastLedger(_activeLedger);
+			NetworkManager.Instance?.BroadcastLedger(_activeLedger, emitDiffNotifications: false);
 		};
 		topBar.AddChild(_cycleSpinBox);
 		topBar.MoveChild(_cycleSpinBox, _cycleLabel.GetIndex() + 1);
@@ -461,7 +600,9 @@ public partial class DashboardUI : Control
 		_historyLog.AppendText($"[color=cyan]↩ Reverted to Cycle {_activeLedger.CurrentCycle}.[/color]\n");
 		WarRoomUX.PlayUndoFeedback();
 		WarRoomUX.PulseControl(_cycleSpinBox, new Color(1f, 0.8f, 0.35f));
-		SyncAndRefresh();
+
+		NetworkManager.Instance?.BroadcastUndo(_activeLedger);
+		RefreshUI();
 	}
 
 	private void OnAddStation()
@@ -495,17 +636,19 @@ public partial class DashboardUI : Control
 	{
 		SaveUndoSnapshot();
 
-		List<string> turnReport = _activeLedger.AdvanceCycle();
-		foreach (string line in turnReport)
+		List<CycleLogEntry> turnEntries = _activeLedger.AdvanceCycleDetailed();
+		bool hadWarning = false;
+		foreach (CycleLogEntry entry in turnEntries)
 		{
-			_historyLog.AppendText(line + "\n");
+			_historyLog.AppendText(entry.Message + "\n");
+			if (entry.IsWarning) hadWarning = true;
 		}
 
-		bool hadWarning = turnReport.Exists(l => l.Contains("WARNING") || l.Contains("lacked"));
 		WarRoomUX.TriggerTurnFeedback(hadWarning);
 		WarRoomUX.PulseControl(_cycleSpinBox, new Color(0.4f, 0.95f, 1f));
 
-		SyncAndRefresh();
+		NetworkManager.Instance?.BroadcastCycleReport(_activeLedger, turnEntries);
+		RefreshUI();
 	}
 
 	private void SyncAndRefresh()
@@ -516,10 +659,29 @@ public partial class DashboardUI : Control
 
 	private void RefreshUI()
 	{
+		bool isGm = NetworkManager.Instance == null || NetworkManager.Instance.IsGameMaster;
+
 		_cycleSpinBox.SetValueNoSignal(_activeLedger.CurrentCycle);
 		_undoBtn.Disabled = _undoHistory.Count == 0;
-		_creditsLabel.Text = $"Global Credits: {_activeLedger.GlobalCredits}";
-		_rpLabel.Text = $"Global RP: {_activeLedger.GlobalRP}";
+
+		if (isGm)
+		{
+			_creditsLabel.Text = "Global Credits:";
+			_creditsSpinBox.Visible = true;
+			_creditsSpinBox.SetValueNoSignal(_activeLedger.GlobalCredits);
+
+			_rpLabel.Text = "Global RP:";
+			_rpSpinBox.Visible = true;
+			_rpSpinBox.SetValueNoSignal(_activeLedger.GlobalRP);
+		}
+		else
+		{
+			_creditsLabel.Text = $"Global Credits: {_activeLedger.GlobalCredits}";
+			_creditsSpinBox.Visible = false;
+
+			_rpLabel.Text = $"Global RP: {_activeLedger.GlobalRP}";
+			_rpSpinBox.Visible = false;
+		}
 
 		foreach (Node child in _cardsContainer.GetChildren())
 		{
@@ -527,23 +689,33 @@ public partial class DashboardUI : Control
 			child.QueueFree();
 		}
 
-		bool isGm = NetworkManager.Instance == null || NetworkManager.Instance.IsGameMaster;
+		PlayerAccount localAcc = NetworkManager.Instance?.LocalAccount;
 
 		foreach (var fleet in _activeLedger.Fleets)
 		{
 			FleetCard newCard = _fleetCardScene.Instantiate<FleetCard>();
 			_cardsContainer.AddChild(newCard);
 
+			bool ownedByCommander = !isGm && CampaignLedger.CanAccountAccess(fleet.Owner, localAcc);
+
 			if (isGm)
 			{
 				newCard.OnEditRequested += (fleetToEdit) =>
 				{
-					_fleetModal.SetupModal(fleetToEdit, _activeLedger);
+					_fleetModal.SetupModal(fleetToEdit, _activeLedger, commanderMode: false);
+					_fleetModal.Visible = true;
+				};
+			}
+			else if (ownedByCommander)
+			{
+				newCard.OnEditRequested += (fleetToEdit) =>
+				{
+					_fleetModal.SetupModal(fleetToEdit, _activeLedger, commanderMode: true);
 					_fleetModal.Visible = true;
 				};
 			}
 
-			newCard.SetupCard(fleet);
+			newCard.SetupCard(fleet, ownedByCommander);
 		}
 
 		foreach (var station in _activeLedger.Stations)
@@ -551,16 +723,18 @@ public partial class DashboardUI : Control
 			StationCard newCard = _stationCardScene.Instantiate<StationCard>();
 			_cardsContainer.AddChild(newCard);
 
+			bool accessibleByCommander = !isGm && CampaignLedger.CanAccountAccess(station.Owner, localAcc);
+
 			if (isGm)
 			{
 				newCard.OnEditRequested += (stationToEdit) =>
 				{
-					_stationModal.SetupModal(stationToEdit);
+					_stationModal.SetupModal(stationToEdit, _activeLedger);
 					_stationModal.Visible = true;
 				};
 			}
 
-			newCard.SetupCard(station);
+			newCard.SetupCard(station, accessibleByCommander);
 		}
 
 		_techTreeTab?.Refresh(_activeLedger);

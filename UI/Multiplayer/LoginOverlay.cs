@@ -438,43 +438,50 @@ public partial class LoginOverlay : ColorRect
 		_isTransitioning = true;
 
 		_enterDeckBtn.Disabled = true;
-		_enterDeckBtn.Text = "INITIALIZING CIC UPLINK...";
+		_enterDeckBtn.Text = "ESTABLISHING ENCRYPTED CARRIER...";
 		_bootBarFill.BgColor = WarRoomUX.PrimaryColor;
 
 		_card.PivotOffset = _card.Size * 0.5f;
 
-		// Staged ~1.05s boot sequence before smoothly dissolving into the Command Deck
-		Tween seq = CreateTween();
-		seq.TweenProperty(_bootBar, "modulate:a", 1.0f, 0.08f);
+		// Rising carrier-wave audio across the 2.1s boot sequence
+		WarRoomUX.PlayUplinkRising();
 
-		// Stage 1: 0 -> 34%
-		seq.TweenProperty(_bootBar, "value", 34.0, 0.32f)
+		Tween seq = CreateTween();
+		seq.TweenProperty(_bootBar, "modulate:a", 1.0f, 0.12f);
+
+		// Stage 1: 0 -> 28%
+		seq.TweenProperty(_bootBar, "value", 28.0, 0.55f)
 			.SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
 		seq.TweenCallback(Callable.From(() => _enterDeckBtn.Text = "SYNCHRONIZING SECTOR TELEMETRY..."));
 
-		// Stage 2: 34 -> 74%
-		seq.TweenProperty(_bootBar, "value", 74.0, 0.36f)
+		// Stage 2: 28 -> 62%
+		seq.TweenProperty(_bootBar, "value", 62.0, 0.65f)
 			.SetTrans(Tween.TransitionType.Sine).SetEase(Tween.EaseType.InOut);
 		seq.TweenCallback(Callable.From(() => _enterDeckBtn.Text = "VERIFYING COMMAND CLEARANCE..."));
 
-		// Stage 3: 74 -> 100% + radar sweep & chime
-		seq.TweenProperty(_bootBar, "value", 100.0, 0.30f)
+		// Stage 3: 62 -> 90%
+		seq.TweenProperty(_bootBar, "value", 90.0, 0.55f)
+			.SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.InOut);
+		seq.TweenCallback(Callable.From(() => _enterDeckBtn.Text = "LOCKING CIC BRIDGE LINK..."));
+
+		// Stage 4: 90 -> 100% + join chime & radar sweep
+		seq.TweenProperty(_bootBar, "value", 100.0, 0.35f)
 			.SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.Out);
 		seq.TweenCallback(Callable.From(() =>
 		{
 			_enterDeckBtn.Text = "COMMAND DECK ONLINE";
+			WarRoomUX.PlayPeerJoined();
 			WarRoomUX.TriggerTurnFeedback(hasWarning: false);
 		}));
 
-		// Brief lock-in beat before zoom-through dissolve
-		seq.TweenInterval(0.18f);
+		seq.TweenInterval(0.26f);
 
 		seq.TweenCallback(Callable.From(() =>
 		{
 			Tween exit = CreateTween().SetParallel(true);
-			exit.TweenProperty(_card, "scale", new Vector2(1.06f, 1.06f), 0.30f)
+			exit.TweenProperty(_card, "scale", new Vector2(1.06f, 1.06f), 0.32f)
 				.SetTrans(Tween.TransitionType.Cubic).SetEase(Tween.EaseType.In);
-			exit.TweenProperty(this, "modulate:a", 0.0f, 0.30f)
+			exit.TweenProperty(this, "modulate:a", 0.0f, 0.32f)
 				.SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.In);
 			exit.Chain().TweenCallback(Callable.From(() =>
 			{

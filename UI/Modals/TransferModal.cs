@@ -1,7 +1,6 @@
 using Godot;
 using System;
 using System.Collections.Generic;
-using System.Reflection.Emit;
 
 public partial class TransferModal : ColorRect
 {
@@ -13,12 +12,27 @@ public partial class TransferModal : ColorRect
 	private CampaignLedger _ledger;
 
 	private PanelContainer _windowNode;
+	private Control _selectorsBox;
+	private Control _inputsBox;
 	private OptionButton _sourceSelector;
 	private OptionButton _destSelector;
 	private SpinBox _minBox, _gasBox, _compBox, _fuelBox;
 	private Button _transferBtn, _cancelBtn;
 
-	// Code-generated readouts & animated flow arrow
+	// Mode Switcher & Trade Panel (code-injected, zero .tscn edits)
+	private HBoxContainer _modeBar;
+	private Button _logisticsModeBtn;
+	private Button _tradeModeBtn;
+	private VBoxContainer _tradePanel;
+	private OptionButton _tradeHubSelector;
+	private SpinBox _offerCr, _offerM, _offerG, _offerC, _offerF;
+	private SpinBox _reqCr, _reqM, _reqG, _reqC, _reqF;
+	private LineEdit _tradeNotesInput;
+	private Godot.Label _tradeStatusLbl;
+	private Button _sendTradeBtn;
+	private bool _inTradeMode = false;
+
+	// Readouts & animated flow arrow
 	private RichTextLabel _sourceInfoLabel;
 	private RichTextLabel _destInfoLabel;
 	private RichTextLabel _statusLabel;
@@ -32,6 +46,8 @@ public partial class TransferModal : ColorRect
 	public override void _Ready()
 	{
 		_windowNode = GetNode<PanelContainer>("Window");
+		_selectorsBox = GetNode<Control>("Window/VBoxContainer/SelectorsBox");
+		_inputsBox = GetNode<Control>("Window/VBoxContainer/InputsBox");
 		_sourceSelector = GetNode<OptionButton>("Window/VBoxContainer/SelectorsBox/SourceBox/SourceSelector");
 		_destSelector = GetNode<OptionButton>("Window/VBoxContainer/SelectorsBox/DestBox/DestSelector");
 
@@ -48,6 +64,7 @@ public partial class TransferModal : ColorRect
 		_compBox.MaxValue = 999999;
 		_fuelBox.MaxValue = 999999;
 
+		BuildModeSwitcherAndTradePanel();
 		BuildReadoutUI();
 		BuildAnimatedArrow();
 
@@ -64,9 +81,138 @@ public partial class TransferModal : ColorRect
 		_fuelBox.ValueChanged += (_) => UpdateReadouts(clampInputsToSource: false);
 	}
 
+	private void BuildModeSwitcherAndTradePanel()
+	{
+		Node mainVBox = GetNode("Window/VBoxContainer");
+		Node bottomButtons = GetNode("Window/VBoxContainer/BottomButtons");
+
+		// Mode bar right above SelectorsBox
+		_modeBar = new HBoxContainer();
+		_modeBar.AddThemeConstantOverride("separation", 8);
+
+		_logisticsModeBtn = new Button { Text = "Logistics Transfer", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+		_tradeModeBtn = new Button { Text = "Request Trade (GM)", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+		_logisticsModeBtn.Pressed += () => SetTradeMode(false);
+		_tradeModeBtn.Pressed += () => SetTradeMode(true);
+
+		_modeBar.AddChild(_logisticsModeBtn);
+		_modeBar.AddChild(_tradeModeBtn);
+		mainVBox.AddChild(_modeBar);
+		mainVBox.MoveChild(_modeBar, _selectorsBox.GetIndex());
+
+		// Trade Form Panel
+		_tradePanel = new VBoxContainer { Visible = false };
+		_tradePanel.AddThemeConstantOverride("separation", 8);
+
+		HBoxContainer hubRow = new HBoxContainer();
+		hubRow.AddThemeConstantOverride("separation", 8);
+		hubRow.AddChild(new Godot.Label { Text = "Trade Hub / Fleet:" });
+		_tradeHubSelector = new OptionButton { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+		hubRow.AddChild(_tradeHubSelector);
+		_tradePanel.AddChild(hubRow);
+
+		HBoxContainer cols = new HBoxContainer();
+		cols.AddThemeConstantOverride("separation", 14);
+		_tradePanel.AddChild(cols);
+
+		cols.AddChild(BuildTradeColumn("YOU GIVE (OFFER):", new Color(1f, 0.78f, 0.35f),
+			out _offerCr, out _offerM, out _offerG, out _offerC, out _offerF));
+		cols.AddChild(BuildTradeColumn("YOU RECEIVE (REQUEST):", new Color(0.42f, 0.95f, 0.58f),
+			out _reqCr, out _reqM, out _reqG, out _reqC, out _reqF));
+
+		HBoxContainer notesRow = new HBoxContainer();
+		notesRow.AddThemeConstantOverride("separation", 8);
+		notesRow.AddChild(new Godot.Label { Text = "Notes:" });
+		_tradeNotesInput = new LineEdit
+		{
+			PlaceholderText = "Optional message to High Command (e.g., trading with NPCs / another faction)...",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill
+		};
+		notesRow.AddChild(_tradeNotesInput);
+		_tradePanel.AddChild(notesRow);
+
+		_tradeStatusLbl = new Godot.Label { Text = "" };
+		_tradeStatusLbl.AddThemeColorOverride("font_color", new Color(1f, 0.5f, 0.5f));
+		_tradePanel.AddChild(_tradeStatusLbl);
+
+		mainVBox.AddChild(_tradePanel);
+		mainVBox.MoveChild(_tradePanel, bottomButtons.GetIndex());
+
+		// Dedicated Request Trade button inside BottomButtons
+		_sendTradeBtn = new Button
+		{
+			Text = "Send Trade Request",
+			Visible = false
+		};
+		_sendTradeBtn.Pressed += OnSendTradeRequest;
+		bottomButtons.AddChild(_sendTradeBtn);
+	}
+
+	private PanelContainer BuildTradeColumn(
+		string heading, Color headingColor,
+		out SpinBox cr, out SpinBox m, out SpinBox g, out SpinBox c, out SpinBox f)
+	{
+		PanelContainer panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+		VBoxContainer box = new VBoxContainer();
+		box.AddThemeConstantOverride("separation", 6);
+		panel.AddChild(box);
+
+		Godot.Label lbl = new Godot.Label { Text = heading };
+		lbl.AddThemeColorOverride("font_color", headingColor);
+		box.AddChild(lbl);
+
+		GridContainer grid = new GridContainer { Columns = 2 };
+		grid.AddThemeConstantOverride("h_separation", 8);
+		grid.AddThemeConstantOverride("v_separation", 6);
+		box.AddChild(grid);
+
+		cr = MakeTradeSpin("Cr: ", 99999999);
+		m = MakeTradeSpin("M: ", 999999);
+		g = MakeTradeSpin("G: ", 999999);
+		c = MakeTradeSpin("C: ", 999999);
+		f = MakeTradeSpin("F: ", 999999);
+
+		grid.AddChild(cr);
+		grid.AddChild(m);
+		grid.AddChild(g);
+		grid.AddChild(c);
+		grid.AddChild(f);
+
+		return panel;
+	}
+
+	private static SpinBox MakeTradeSpin(string prefix, double max)
+	{
+		return new SpinBox
+		{
+			Prefix = prefix,
+			MinValue = 0,
+			MaxValue = max,
+			Rounded = true,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			CustomMinimumSize = new Vector2(120, 0)
+		};
+	}
+
+	private void SetTradeMode(bool tradeMode)
+	{
+		_inTradeMode = tradeMode;
+
+		_selectorsBox.Visible = !tradeMode;
+		_inputsBox.Visible = !tradeMode;
+		_statusLabel.Visible = !tradeMode;
+		_transferBtn.Visible = !tradeMode;
+
+		_tradePanel.Visible = tradeMode;
+		_sendTradeBtn.Visible = tradeMode;
+
+		_logisticsModeBtn.Modulate = !tradeMode ? WarRoomUX.PrimaryColor : new Color(0.7f, 0.75f, 0.82f);
+		_tradeModeBtn.Modulate = tradeMode ? WarRoomUX.PrimaryColor : new Color(0.7f, 0.75f, 0.82f);
+	}
+
 	public override void _Process(double delta)
 	{
-		if (!Visible || _flowArrow == null) return;
+		if (!Visible || _flowArrow == null || _inTradeMode) return;
 
 		float speed = _flowState switch
 		{
@@ -81,15 +227,13 @@ public partial class TransferModal : ColorRect
 
 	private void BuildAnimatedArrow()
 	{
-		Node selectorsBox = GetNode("Window/VBoxContainer/SelectorsBox");
 		Control sourceBox = GetNode<Control>("Window/VBoxContainer/SelectorsBox/SourceBox");
 		Control destBox = GetNode<Control>("Window/VBoxContainer/SelectorsBox/DestBox");
 
 		sourceBox.SizeFlagsHorizontal = SizeFlags.ExpandFill;
 		destBox.SizeFlagsHorizontal = SizeFlags.ExpandFill;
 
-		// Hide the old static "===>" Label
-		foreach (Node child in selectorsBox.GetChildren())
+		foreach (Node child in _selectorsBox.GetChildren())
 		{
 			if (child is Godot.Label oldArrow)
 				oldArrow.Visible = false;
@@ -104,8 +248,8 @@ public partial class TransferModal : ColorRect
 		};
 		_flowArrow.Draw += OnFlowArrowDraw;
 
-		selectorsBox.AddChild(_flowArrow);
-		selectorsBox.MoveChild(_flowArrow, destBox.GetIndex());
+		_selectorsBox.AddChild(_flowArrow);
+		_selectorsBox.MoveChild(_flowArrow, destBox.GetIndex());
 	}
 
 	private void OnFlowArrowDraw()
@@ -120,7 +264,6 @@ public partial class TransferModal : ColorRect
 		float totalW = (segments - 1) * spacing + chevronW;
 
 		float startX = (sz.X - totalW) * 0.5f;
-		// Slightly below midpoint to align cleanly between the dropdowns & stock panels
 		float centerY = sz.Y * 0.54f;
 
 		Color baseColor = _flowState switch
@@ -139,7 +282,6 @@ public partial class TransferModal : ColorRect
 			}
 			else
 			{
-				// Smooth traveling pulse moving left -> right across the 4 chevrons
 				float wavePos = (_arrowPhase % (segments + 1.4f)) - 0.7f;
 				float dist = Mathf.Abs(i - wavePos);
 				float pulse = Mathf.Clamp(1f - dist * 0.65f, 0f, 1f);
@@ -225,29 +367,108 @@ public partial class TransferModal : ColorRect
 		_compBox.SetValueNoSignal(0);
 		_fuelBox.SetValueNoSignal(0);
 
+		_offerCr.Value = 0; _offerM.Value = 0; _offerG.Value = 0; _offerC.Value = 0; _offerF.Value = 0;
+		_reqCr.Value = 0; _reqM.Value = 0; _reqG.Value = 0; _reqC.Value = 0; _reqF.Value = 0;
+		_tradeNotesInput.Text = "";
+		_tradeStatusLbl.Text = "";
+
 		_entityMap.Clear();
 		_sourceSelector.Clear();
 		_destSelector.Clear();
+		_tradeHubSelector.Clear();
+
+		bool isClient = NetworkManager.Instance != null && NetworkManager.Instance.IsClient;
+		PlayerAccount localAcc = NetworkManager.Instance?.LocalAccount;
+
+		// Trade mode tab is shown for Commanders (GM manages trades from the Trade Inbox)
+		_modeBar.Visible = isClient;
+		SetTradeMode(false);
 
 		foreach (var station in ledger.Stations)
 		{
+			if (isClient && !CampaignLedger.CanAccountAccess(station.Owner, localAcc))
+				continue;
+
 			_entityMap.Add(station);
-			_sourceSelector.AddItem($"[Station] {station.Name}");
-			_destSelector.AddItem($"[Station] {station.Name}");
+			string label = $"[Station] {station.Name}";
+			_sourceSelector.AddItem(label);
+			_destSelector.AddItem(label);
+			_tradeHubSelector.AddItem(label);
 		}
 
 		foreach (var fleet in ledger.Fleets)
 		{
+			if (isClient && !CampaignLedger.CanAccountAccess(fleet.Owner, localAcc))
+				continue;
+
 			_entityMap.Add(fleet);
-			_sourceSelector.AddItem($"[Fleet] {fleet.Name}");
-			_destSelector.AddItem($"[Fleet] {fleet.Name}");
+			string label = $"[Fleet] {fleet.Name}";
+			_sourceSelector.AddItem(label);
+			_destSelector.AddItem(label);
+			_tradeHubSelector.AddItem(label);
 		}
 
-		if (_entityMap.Count >= 1) _sourceSelector.Select(0);
+		_transferBtn.Text = isClient ? "Request Transfer" : "Execute Transfer";
+
+		if (_entityMap.Count >= 1)
+		{
+			_sourceSelector.Select(0);
+			_tradeHubSelector.Select(0);
+		}
 		if (_entityMap.Count >= 2) _destSelector.Select(1);
 		else if (_entityMap.Count == 1) _destSelector.Select(0);
 
 		UpdateReadouts(clampInputsToSource: true);
+	}
+
+	private void OnSendTradeRequest()
+	{
+		_tradeStatusLbl.Text = "";
+
+		int oCr = (int)_offerCr.Value, oM = (int)_offerM.Value, oG = (int)_offerG.Value, oC = (int)_offerC.Value, oF = (int)_offerF.Value;
+		int rCr = (int)_reqCr.Value, rM = (int)_reqM.Value, rG = (int)_reqG.Value, rC = (int)_reqC.Value, rF = (int)_reqF.Value;
+
+		if (oCr + oM + oG + oC + oF + rCr + rM + rG + rC + rF <= 0)
+		{
+			_tradeStatusLbl.Text = "Enter at least one credit or resource amount to offer or request.";
+			return;
+		}
+
+		bool needsHub = (oM + oG + oC + oF + rM + rG + rC + rF) > 0;
+		bool targetIsStation = true;
+		string targetName = "";
+
+		if (_entityMap.Count > 0 && _tradeHubSelector.Selected >= 0)
+		{
+			object hub = _entityMap[_tradeHubSelector.Selected];
+			targetIsStation = hub is Station;
+			targetName = hub is Station st ? st.Name : ((Fleet)hub).Name;
+		}
+		else if (needsHub)
+		{
+			_tradeStatusLbl.Text = "No accessible Station or Fleet available to hold physical cargo.";
+			return;
+		}
+
+		TradeOffer offer = new TradeOffer
+		{
+			TargetIsStation = targetIsStation,
+			TargetEntityName = targetName,
+			OfferCredits = oCr,
+			OfferMin = oM,
+			OfferGas = oG,
+			OfferComp = oC,
+			OfferFuel = oF,
+			ReqCredits = rCr,
+			ReqMin = rM,
+			ReqGas = rG,
+			ReqComp = rC,
+			ReqFuel = rF,
+			Notes = _tradeNotesInput.Text.Trim()
+		};
+
+		NetworkManager.Instance?.RequestTrade(offer);
+		Visible = false;
 	}
 
 	private void UpdateReadouts(bool clampInputsToSource)
@@ -444,54 +665,21 @@ public partial class TransferModal : ColorRect
 		if (reqMin + reqGas + reqComp + reqFuel <= 0) return;
 		if (!string.IsNullOrEmpty(CheckDestinationCapacity(dest, reqMin, reqGas, reqComp, reqFuel))) return;
 
-		if (source is Station sSource)
-		{
-			sSource.StoredMinerals -= reqMin;
-			sSource.StoredGas -= reqGas;
-			sSource.StoredComponents -= reqComp;
-			sSource.StoredFuel -= reqFuel;
-		}
-		else if (source is Fleet fSource)
-		{
-			RemoveFromFleet(fSource, reqMin, reqGas, reqComp, reqFuel);
-		}
+		bool srcIsSt = source is Station;
+		string srcName = source is Station ss ? ss.Name : ((Fleet)source).Name;
+		bool dstIsSt = dest is Station;
+		string dstName = dest is Station ds ? ds.Name : ((Fleet)dest).Name;
 
-		if (dest is Station sDest)
+		if (NetworkManager.Instance != null && NetworkManager.Instance.IsClient)
 		{
-			sDest.StoredMinerals += reqMin;
-			sDest.StoredGas += reqGas;
-			sDest.StoredComponents += reqComp;
-			sDest.StoredFuel += reqFuel;
-		}
-		else if (dest is Fleet fDest)
-		{
-			AddToFleet(fDest, reqMin, reqGas, reqComp, reqFuel);
+			NetworkManager.Instance.RequestTransfer(srcIsSt, srcName, dstIsSt, dstName, reqMin, reqGas, reqComp, reqFuel);
+			Visible = false;
+			return;
 		}
 
-		OnTransferComplete?.Invoke();
-	}
-
-	private void RemoveFromFleet(Fleet fleet, int m, int g, int c, int f)
-	{
-		foreach (var ship in fleet.Ships)
+		if (_ledger.TryExecuteTransfer(srcIsSt, srcName, dstIsSt, dstName, reqMin, reqGas, reqComp, reqFuel, null, out _))
 		{
-			if (m > 0) { int take = Math.Min(m, ship.Minerals); ship.Minerals -= take; m -= take; }
-			if (g > 0) { int take = Math.Min(g, ship.Gas); ship.Gas -= take; g -= take; }
-			if (c > 0) { int take = Math.Min(c, ship.Components); ship.Components -= take; c -= take; }
-			if (f > 0) { int take = Math.Min(f, ship.Fuel); ship.Fuel -= take; f -= take; }
-		}
-	}
-
-	private void AddToFleet(Fleet fleet, int m, int g, int c, int f)
-	{
-		foreach (var ship in fleet.Ships)
-		{
-			GetShipLimits(ship, out int maxM, out int maxG, out int maxC, out int maxF);
-
-			if (m > 0) { int add = Math.Min(m, Math.Max(0, maxM - ship.Minerals)); ship.Minerals += add; m -= add; }
-			if (g > 0) { int add = Math.Min(g, Math.Max(0, maxG - ship.Gas)); ship.Gas += add; g -= add; }
-			if (c > 0) { int add = Math.Min(c, Math.Max(0, maxC - ship.Components)); ship.Components += add; c -= add; }
-			if (f > 0) { int add = Math.Min(f, Math.Max(0, maxF - ship.Fuel)); ship.Fuel += add; f -= add; }
+			OnTransferComplete?.Invoke();
 		}
 	}
 }

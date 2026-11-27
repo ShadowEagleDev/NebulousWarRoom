@@ -18,9 +18,12 @@ public partial class NetworkManager : Node
 
 	public PlayerAccount LocalAccount { get; private set; }
 	public Dictionary<long, PlayerAccount> ConnectedPlayers { get; } = new Dictionary<long, PlayerAccount>();
+	public List<TradeOffer> PendingTrades { get; } = new List<TradeOffer>();
 
-	// Provided by DashboardUI so the Host can read/authenticate against the live ledger
+	// Provided by DashboardUI on the GM Host
 	public Func<CampaignLedger> LedgerProvider;
+	public Action OnBeforeHostMutation;
+	public Action OnHostLedgerMutated;
 
 	// Events consumed by UI
 	public Action OnSessionChanged;
@@ -29,7 +32,13 @@ public partial class NetworkManager : Node
 	public Action<string> OnLogMessage;
 	public Action<PlayerAccount, string> OnAuthSucceeded;
 	public Action<string> OnAuthFailed;
+	public Action<bool, string> OnActionFeedback;
+	public Action<List<string>, bool> OnCycleReportReceived;
+	public Action<string, string> OnServerNotification;
+	public Action<TradeOffer> OnTradeOfferReceived;
+	public Action OnPendingTradesChanged;
 
+	private CampaignLedger _lastBroadcastLedger;
 	private string _pendingCallsign = "";
 	private string _pendingAccessCode = "";
 
@@ -51,6 +60,7 @@ public partial class NetworkManager : Node
 		Disconnect();
 		Mode = SessionMode.OfflineGM;
 		LocalAccount = new PlayerAccount { Callsign = "Game Master", RankTitle = "Game Master", Faction = "High Command" };
+		SnapshotBroadcastBaseline(LedgerProvider?.Invoke());
 		OnSessionChanged?.Invoke();
 	}
 
@@ -70,6 +80,7 @@ public partial class NetworkManager : Node
 		ActivePort = port;
 		Mode = SessionMode.HostGM;
 		LocalAccount = new PlayerAccount { Callsign = "Game Master", RankTitle = "Game Master", Faction = "High Command" };
+		SnapshotBroadcastBaseline(LedgerProvider?.Invoke());
 
 		OnLogMessage?.Invoke($"[color=#55ee88]Hosting War Room server on UDP port {port}.[/color]");
 		OnSessionChanged?.Invoke();
@@ -106,9 +117,12 @@ public partial class NetworkManager : Node
 		}
 		Multiplayer.MultiplayerPeer = new OfflineMultiplayerPeer();
 		ConnectedPlayers.Clear();
+		PendingTrades.Clear();
+		_lastBroadcastLedger = null;
 		LocalAccount = null;
 		Mode = SessionMode.None;
 		OnPeersChanged?.Invoke();
+		OnPendingTradesChanged?.Invoke();
 	}
 
 	public void KickPeer(long peerId)
@@ -127,16 +141,252 @@ public partial class NetworkManager : Node
 		OnPeersChanged?.Invoke();
 	}
 
-	// --- LIVE LEDGER BROADCAST ---
+	// --- CLIENT -> HOST REQUEST API ---
 
-	public void BroadcastLedger(CampaignLedger ledger)
+	public void RequestTransfer(bool sourceIsStation, string sourceName, bool destIsStation, string destName, int min, int gas, int comp, int fuel)
 	{
-		if (!IsHosting || ledger == null || ConnectedPlayers.Count == 0) return;
+		if (!IsClient) return;
+		RpcId(1, MethodName.RpcRequestTransfer, sourceIsStation, sourceName, destIsStation, destName, min, gas, comp, fuel);
+	}
 
+	public void RequestUpdateFleetLoadouts(string fleetName, List<ShipLoadoutEntry> updates)
+	{
+		if (!IsClient) return;
+		RpcId(1, MethodName.RpcRequestUpdateLoadouts, fleetName, JsonSerializer.Serialize(updates));
+	}
+
+	public void RequestResearchTech(string techId)
+	{
+		if (!IsClient) return;
+		RpcId(1, MethodName.RpcRequestResearchTech, techId);
+	}
+
+	public void RequestTrade(TradeOffer offer)
+	{
+		if (!IsClient || offer == null) return;
+		RpcId(1, MethodName.RpcSubmitTradeOffer, JsonSerializer.Serialize(offer));
+	}
+
+	// --- GM TRADE RESOLUTION ---
+
+	public bool RespondToTrade(string offerId, bool accept, out string errorMsg)
+	{
+		errorMsg = "";
+		if (!IsHosting) return false;
+
+		TradeOffer offer = PendingTrades.FirstOrDefault(t => t.Id == offerId);
+		if (offer == null) { errorMsg = "Trade offer no longer pending."; return false; }
+
+		CampaignLedger ledger = LedgerProvider?.Invoke();
+		if (ledger == null) return false;
+
+		if (accept)
+		{
+			OnBeforeHostMutation?.Invoke();
+			if (!ledger.TryExecuteTrade(offer, out string summary))
+			{
+				errorMsg = summary;
+				WarRoomUX.PlayAlertFeedback();
+				return false;
+			}
+
+			PendingTrades.Remove(offer);
+			OnPendingTradesChanged?.Invoke();
+
+			string gmMsg = $"[color=#55ee88]Accepted trade from {offer.RequesterRank} {offer.RequesterCallsign}: {summary}[/color]";
+			OnLogMessage?.Invoke(gmMsg);
+			WarRoomUX.PlayConfirmFeedback();
+
+			if (ConnectedPlayers.ContainsKey(offer.RequesterPeerId))
+			{
+				RpcId(offer.RequesterPeerId, MethodName.RpcNotifyEvent,
+					$"[color=#55ee88]High Command ACCEPTED your trade request: {summary}[/color]", "confirm");
+			}
+
+			OnHostLedgerMutated?.Invoke();
+			return true;
+		}
+		else
+		{
+			PendingTrades.Remove(offer);
+			OnPendingTradesChanged?.Invoke();
+
+			string summary = offer.BuildSummary();
+			OnLogMessage?.Invoke($"[color=#ffaa44]Declined trade from {offer.RequesterRank} {offer.RequesterCallsign}: {summary}[/color]");
+			WarRoomUX.PlayCancelFeedback();
+
+			if (ConnectedPlayers.ContainsKey(offer.RequesterPeerId))
+			{
+				RpcId(offer.RequesterPeerId, MethodName.RpcNotifyEvent,
+					$"[color=#ff6666]High Command DECLINED your trade request: {summary}[/color]", "cancel");
+			}
+			return true;
+		}
+	}
+
+	// --- LIVE LEDGER BROADCASTS & DIFF NOTIFICATIONS ---
+
+	private void SnapshotBroadcastBaseline(CampaignLedger ledger)
+	{
+		if (ledger == null) { _lastBroadcastLedger = null; return; }
+		_lastBroadcastLedger = JsonSerializer.Deserialize<CampaignLedger>(JsonSerializer.Serialize(ledger));
+	}
+
+	public void BroadcastLedger(CampaignLedger ledger, bool emitDiffNotifications = true)
+	{
+		if (ledger == null) return;
 		string json = JsonSerializer.Serialize(ledger);
+
+		if (IsHosting && ConnectedPlayers.Count > 0)
+		{
+			foreach (long peerId in ConnectedPlayers.Keys.ToList())
+			{
+				RpcId(peerId, MethodName.RpcReceiveLedger, json);
+			}
+
+			if (emitDiffNotifications && _lastBroadcastLedger != null)
+			{
+				EmitDiffNotificationsToPeers(_lastBroadcastLedger, ledger);
+			}
+		}
+
+		_lastBroadcastLedger = JsonSerializer.Deserialize<CampaignLedger>(json);
+	}
+
+	public void BroadcastCycleReport(CampaignLedger ledger, List<CycleLogEntry> entries)
+	{
+		if (ledger == null) return;
+		BroadcastLedger(ledger, emitDiffNotifications: false);
+
+		if (!IsHosting || ConnectedPlayers.Count == 0) return;
+
+		foreach (var kv in ConnectedPlayers.ToList())
+		{
+			long peerId = kv.Key;
+			PlayerAccount acc = kv.Value;
+
+			List<string> lines = new List<string>();
+			bool hasWarning = false;
+
+			foreach (CycleLogEntry entry in entries)
+			{
+				bool visible = string.IsNullOrEmpty(entry.RelatedOwner) ||
+							   CampaignLedger.CanAccountAccess(entry.RelatedOwner, acc);
+				if (visible)
+				{
+					lines.Add(entry.Message);
+					if (entry.IsWarning) hasWarning = true;
+				}
+			}
+
+			RpcId(peerId, MethodName.RpcReceiveCycleReport, JsonSerializer.Serialize(lines), hasWarning);
+		}
+	}
+
+	public void BroadcastUndo(CampaignLedger ledger)
+	{
+		if (ledger == null) return;
+		BroadcastLedger(ledger, emitDiffNotifications: false);
+
+		if (!IsHosting || ConnectedPlayers.Count == 0) return;
+
+		string msg = $"[color=cyan]↩ High Command reverted campaign to Cycle {ledger.CurrentCycle}.[/color]";
 		foreach (long peerId in ConnectedPlayers.Keys.ToList())
 		{
-			RpcId(peerId, MethodName.RpcReceiveLedger, json);
+			RpcId(peerId, MethodName.RpcNotifyEvent, msg, "undo");
+		}
+	}
+
+	public void BroadcastCampaignLoaded(CampaignLedger ledger)
+	{
+		if (ledger == null) return;
+		BroadcastLedger(ledger, emitDiffNotifications: false);
+
+		if (!IsHosting || ConnectedPlayers.Count == 0) return;
+
+		string msg = $"[color=#66ccff]High Command loaded a campaign save (Cycle {ledger.CurrentCycle}).[/color]";
+		foreach (long peerId in ConnectedPlayers.Keys.ToList())
+		{
+			RpcId(peerId, MethodName.RpcNotifyEvent, msg, "notify");
+		}
+	}
+
+	private void EmitDiffNotificationsToPeers(CampaignLedger prev, CampaignLedger curr)
+	{
+		foreach (var kv in ConnectedPlayers.ToList())
+		{
+			long peerId = kv.Key;
+			PlayerAccount acc = kv.Value;
+
+			// 1. Fleet ownership / creation / removal changes
+			foreach (Fleet curF in curr.Fleets)
+			{
+				bool nowHas = CampaignLedger.CanAccountAccess(curF.Owner, acc);
+				Fleet oldF = prev.Fleets.FirstOrDefault(f => f.Name == curF.Name);
+				bool hadBefore = oldF != null && CampaignLedger.CanAccountAccess(oldF.Owner, acc);
+
+				if (nowHas && !hadBefore)
+				{
+					string verb = oldF == null ? "New Fleet under your clearance" : "Fleet assigned to your clearance";
+					RpcId(peerId, MethodName.RpcNotifyEvent, $"[color=#55ddff]{verb}: {curF.Name} [{curF.Owner}].[/color]", "notify");
+				}
+			}
+
+			foreach (Fleet oldF in prev.Fleets)
+			{
+				if (!CampaignLedger.CanAccountAccess(oldF.Owner, acc)) continue;
+				Fleet curF = curr.Fleets.FirstOrDefault(f => f.Name == oldF.Name);
+				bool stillHas = curF != null && CampaignLedger.CanAccountAccess(curF.Owner, acc);
+
+				if (!stillHas)
+				{
+					string verb = curF == null ? "removed from registry" : "reassigned away from your clearance";
+					RpcId(peerId, MethodName.RpcNotifyEvent, $"[color=#ffaa44]Fleet '{oldF.Name}' was {verb}.[/color]", "cancel");
+				}
+			}
+
+			// 2. Station clearance / creation / removal changes
+			foreach (Station curS in curr.Stations)
+			{
+				bool nowHas = CampaignLedger.CanAccountAccess(curS.Owner, acc);
+				Station oldS = prev.Stations.FirstOrDefault(s => s.Name == curS.Name);
+				bool hadBefore = oldS != null && CampaignLedger.CanAccountAccess(oldS.Owner, acc);
+
+				if (nowHas && !hadBefore)
+				{
+					string verb = oldS == null ? "New Station under your clearance" : "Station clearance granted";
+					RpcId(peerId, MethodName.RpcNotifyEvent, $"[color=#55ddff]{verb}: {curS.Name} [{curS.Owner}].[/color]", "notify");
+				}
+			}
+
+			foreach (Station oldS in prev.Stations)
+			{
+				if (!CampaignLedger.CanAccountAccess(oldS.Owner, acc)) continue;
+				Station curS = curr.Stations.FirstOrDefault(s => s.Name == oldS.Name);
+				bool stillHas = curS != null && CampaignLedger.CanAccountAccess(curS.Owner, acc);
+
+				if (!stillHas)
+				{
+					string verb = curS == null ? "removed from registry" : "revoked from your clearance";
+					RpcId(peerId, MethodName.RpcNotifyEvent, $"[color=#ffaa44]Station '{oldS.Name}' was {verb}.[/color]", "cancel");
+				}
+			}
+
+			// 3. Tech unlock / GM override revert changes
+			foreach (TechNodeData curT in curr.TechTree)
+			{
+				TechNodeData oldT = prev.TechTree.FirstOrDefault(t => t.Id == curT.Id);
+				if (oldT == null) continue;
+
+				if (curT.IsUnlocked && !oldT.IsUnlocked)
+				{
+					RpcId(peerId, MethodName.RpcNotifyEvent, $"[color=lime]Technology unlocked: {curT.Name}.[/color]", "research");
+				}
+				else if (!curT.IsUnlocked && oldT.IsUnlocked)
+				{
+					RpcId(peerId, MethodName.RpcNotifyEvent, $"[color=#ffaa44]Technology locked by High Command: {curT.Name}.[/color]", "undo");
+				}
+			}
 		}
 	}
 
@@ -145,9 +395,7 @@ public partial class NetworkManager : Node
 	private void OnPeerConnected(long id)
 	{
 		if (IsHosting)
-		{
 			OnLogMessage?.Invoke($"[color=#88aacc]Incoming connection (Peer #{id}) — awaiting credentials...[/color]");
-		}
 	}
 
 	private void OnPeerDisconnected(long id)
@@ -156,13 +404,19 @@ public partial class NetworkManager : Node
 		{
 			ConnectedPlayers.Remove(id);
 			OnLogMessage?.Invoke($"[color=#ffaa44]{acc.RankTitle} {acc.Callsign} disconnected.[/color]");
+			WarRoomUX.PlayCancelFeedback();
+
+			foreach (long otherPeer in ConnectedPlayers.Keys.ToList())
+			{
+				RpcId(otherPeer, MethodName.RpcNotifyEvent,
+					$"[color=#ffaa44]{acc.RankTitle} {acc.Callsign} closed uplink.[/color]", "cancel");
+			}
 			OnPeersChanged?.Invoke();
 		}
 	}
 
 	private void OnConnectedToServer()
 	{
-		// Connected at transport layer — now submit Commander credentials to GM Host (Peer 1)
 		RpcId(1, MethodName.RpcSubmitLogin, _pendingCallsign, _pendingAccessCode);
 	}
 
@@ -180,7 +434,7 @@ public partial class NetworkManager : Node
 		OnSessionChanged?.Invoke();
 	}
 
-	// --- RPCs ---
+	// --- AUTH & SYNC RPCs ---
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
 	private void RpcSubmitLogin(string callsign, string accessCode)
@@ -203,11 +457,11 @@ public partial class NetworkManager : Node
 		if (account == null)
 		{
 			OnLogMessage?.Invoke($"[color=#ff6666]Rejected login attempt for '{callsign}' (Peer #{senderId}).[/color]");
+			WarRoomUX.PlayAlertFeedback();
 			RpcId(senderId, MethodName.RpcLoginRejected, "Invalid Callsign or Access Code.");
 			return;
 		}
 
-		// Prevent duplicate simultaneous logins for the same account
 		var existing = ConnectedPlayers.FirstOrDefault(kv => kv.Value.Id == account.Id);
 		if (existing.Value != null)
 		{
@@ -221,6 +475,16 @@ public partial class NetworkManager : Node
 
 		RpcId(senderId, MethodName.RpcLoginApproved, accountJson, ledgerJson);
 		OnLogMessage?.Invoke($"[color=#55ee88]{account.RankTitle} {account.Callsign} connected (Peer #{senderId}).[/color]");
+		WarRoomUX.PlayPeerJoined();
+
+		// Notify all other connected Commanders with join sound + log entry
+		foreach (long otherPeer in ConnectedPlayers.Keys.ToList())
+		{
+			if (otherPeer == senderId) continue;
+			RpcId(otherPeer, MethodName.RpcNotifyEvent,
+				$"[color=#55ee88]{account.RankTitle} {account.Callsign} joined the War Room.[/color]", "join");
+		}
+
 		OnPeersChanged?.Invoke();
 	}
 
@@ -253,5 +517,197 @@ public partial class NetworkManager : Node
 	{
 		if (!IsClient) return;
 		OnLedgerReceived?.Invoke(ledgerJson);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcReceiveCycleReport(string linesJson, bool hasWarning)
+	{
+		if (!IsClient) return;
+		List<string> lines = JsonSerializer.Deserialize<List<string>>(linesJson) ?? new List<string>();
+		OnCycleReportReceived?.Invoke(lines, hasWarning);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcNotifyEvent(string bbcodeMessage, string soundType)
+	{
+		if (!IsClient) return;
+		OnServerNotification?.Invoke(bbcodeMessage, soundType);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcActionFeedback(bool success, string message)
+	{
+		OnActionFeedback?.Invoke(success, message);
+	}
+
+	// --- GAMEPLAY ACTION RPCs (HOST-VALIDATED) ---
+
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcRequestTransfer(bool sourceIsStation, string sourceName, bool destIsStation, string destName, int min, int gas, int comp, int fuel)
+	{
+		if (!IsHosting) return;
+		int senderId = Multiplayer.GetRemoteSenderId();
+		if (!ConnectedPlayers.TryGetValue(senderId, out PlayerAccount acc)) return;
+
+		CampaignLedger ledger = LedgerProvider?.Invoke();
+		if (ledger == null) return;
+
+		OnBeforeHostMutation?.Invoke();
+		if (ledger.TryExecuteTransfer(sourceIsStation, sourceName, destIsStation, destName, min, gas, comp, fuel, acc, out string msg))
+		{
+			OnLogMessage?.Invoke($"[color=#55ee88][{acc.Callsign}] {msg}[/color]");
+			WarRoomUX.PlayNotifyFeedback();
+			RpcId(senderId, MethodName.RpcActionFeedback, true, msg);
+			OnHostLedgerMutated?.Invoke();
+		}
+		else
+		{
+			OnLogMessage?.Invoke($"[color=#ffaa44][{acc.Callsign}] Transfer denied: {msg}[/color]");
+			RpcId(senderId, MethodName.RpcActionFeedback, false, msg);
+		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcRequestUpdateLoadouts(string fleetName, string loadoutsJson)
+	{
+		if (!IsHosting) return;
+		int senderId = Multiplayer.GetRemoteSenderId();
+		if (!ConnectedPlayers.TryGetValue(senderId, out PlayerAccount acc)) return;
+
+		CampaignLedger ledger = LedgerProvider?.Invoke();
+		if (ledger == null) return;
+
+		Fleet targetFleet = ledger.Fleets.FirstOrDefault(f => f.Name == fleetName);
+		if (targetFleet == null)
+		{
+			RpcId(senderId, MethodName.RpcActionFeedback, false, $"Fleet '{fleetName}' no longer exists.");
+			return;
+		}
+
+		if (!CampaignLedger.CanAccountAccess(targetFleet.Owner, acc))
+		{
+			RpcId(senderId, MethodName.RpcActionFeedback, false, $"Access denied: you do not command {fleetName}.");
+			return;
+		}
+
+		List<ShipLoadoutEntry> updates = JsonSerializer.Deserialize<List<ShipLoadoutEntry>>(loadoutsJson);
+		if (updates == null) return;
+
+		OnBeforeHostMutation?.Invoke();
+		int updatedCount = 0;
+
+		foreach (ShipLoadoutEntry entry in updates)
+		{
+			Ship ship = null;
+			if (entry.Index >= 0 && entry.Index < targetFleet.Ships.Count && targetFleet.Ships[entry.Index].Name == entry.ShipName)
+				ship = targetFleet.Ships[entry.Index];
+			else
+				ship = targetFleet.Ships.FirstOrDefault(s => s.Name == entry.ShipName);
+
+			if (ship != null)
+			{
+				string cleanLoadout = string.IsNullOrWhiteSpace(entry.AmmoLoad) ? "Standard" : entry.AmmoLoad.Trim();
+				if (ship.AmmoLoad != cleanLoadout)
+				{
+					ship.AmmoLoad = cleanLoadout;
+					updatedCount++;
+				}
+			}
+		}
+
+		string summary = updatedCount > 0
+			? $"Updated loadout notes on {updatedCount} ship(s) in {fleetName}."
+			: $"No loadout changes detected for {fleetName}.";
+
+		OnLogMessage?.Invoke($"[color=#66ddff][{acc.Callsign}] {summary}[/color]");
+		WarRoomUX.PlayNotifyFeedback();
+		RpcId(senderId, MethodName.RpcActionFeedback, true, summary);
+		OnHostLedgerMutated?.Invoke();
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcRequestResearchTech(string techId)
+	{
+		if (!IsHosting) return;
+		int senderId = Multiplayer.GetRemoteSenderId();
+		if (!ConnectedPlayers.TryGetValue(senderId, out PlayerAccount acc)) return;
+
+		CampaignLedger ledger = LedgerProvider?.Invoke();
+		if (ledger == null) return;
+
+		if (!ledger.AllowPlayerResearch)
+		{
+			RpcId(senderId, MethodName.RpcActionFeedback, false, "Tech Tree research is currently restricted to the Game Master.");
+			return;
+		}
+
+		TechNodeData node = ledger.TechTree.FirstOrDefault(t => t.Id == techId);
+		if (node == null)
+		{
+			RpcId(senderId, MethodName.RpcActionFeedback, false, "Tech node not found.");
+			return;
+		}
+
+		if (node.IsUnlocked)
+		{
+			RpcId(senderId, MethodName.RpcActionFeedback, false, $"{node.Name} is already unlocked.");
+			return;
+		}
+
+		if (node.PrerequisiteIds != null)
+		{
+			foreach (string reqId in node.PrerequisiteIds)
+			{
+				TechNodeData req = ledger.TechTree.FirstOrDefault(t => t.Id == reqId);
+				if (req != null && !req.IsUnlocked)
+				{
+					RpcId(senderId, MethodName.RpcActionFeedback, false, $"Missing prerequisite: {req.Name}.");
+					return;
+				}
+			}
+		}
+
+		if (ledger.GlobalRP < node.RpCost)
+		{
+			RpcId(senderId, MethodName.RpcActionFeedback, false, $"Insufficient RP for {node.Name} (need {node.RpCost}, have {ledger.GlobalRP}).");
+			return;
+		}
+
+		OnBeforeHostMutation?.Invoke();
+		ledger.GlobalRP -= node.RpCost;
+		node.IsUnlocked = true;
+
+		string msg = $"Researched Tech: {node.Name} (-{node.RpCost} RP).";
+		OnLogMessage?.Invoke($"[color=lime][{acc.Callsign}] {msg}[/color]");
+		WarRoomUX.PlayResearchFeedback();
+		RpcId(senderId, MethodName.RpcActionFeedback, true, msg);
+		OnHostLedgerMutated?.Invoke();
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSubmitTradeOffer(string offerJson)
+	{
+		if (!IsHosting) return;
+		int senderId = Multiplayer.GetRemoteSenderId();
+		if (!ConnectedPlayers.TryGetValue(senderId, out PlayerAccount acc)) return;
+
+		TradeOffer offer = JsonSerializer.Deserialize<TradeOffer>(offerJson);
+		if (offer == null) return;
+
+		offer.Id = Guid.NewGuid().ToString("N").Substring(0, 8);
+		offer.RequesterPeerId = senderId;
+		offer.RequesterCallsign = acc.Callsign;
+		offer.RequesterRank = acc.RankTitle;
+		offer.RequesterFaction = acc.Faction;
+
+		PendingTrades.Add(offer);
+		OnLogMessage?.Invoke($"[color=#ffcc44]Incoming Trade Request from {acc.RankTitle} {acc.Callsign}: {offer.BuildSummary()}[/color]");
+		WarRoomUX.PlayTradeIncoming();
+
+		RpcId(senderId, MethodName.RpcNotifyEvent,
+			$"[color=#55ddff]Message sent — Trade request transmitted to High Command ({offer.BuildSummary()}).[/color]", "confirm");
+
+		OnPendingTradesChanged?.Invoke();
+		OnTradeOfferReceived?.Invoke(offer);
 	}
 }

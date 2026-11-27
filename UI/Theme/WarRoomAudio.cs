@@ -5,7 +5,7 @@ public partial class WarRoomAudio : Node
 {
 	public bool Muted { get; set; } = false;
 
-	private readonly AudioStreamPlayer[] _pool = new AudioStreamPlayer[4];
+	private readonly AudioStreamPlayer[] _pool = new AudioStreamPlayer[6];
 	private int _poolIdx = 0;
 
 	private AudioStreamWav _sfxSoftTick;
@@ -15,6 +15,10 @@ public partial class WarRoomAudio : Node
 	private AudioStreamWav _sfxUndo;
 	private AudioStreamWav _sfxResearch;
 	private AudioStreamWav _sfxAlert;
+	private AudioStreamWav _sfxUplinkRising;
+	private AudioStreamWav _sfxPeerJoined;
+	private AudioStreamWav _sfxNotify;
+	private AudioStreamWav _sfxTradeIncoming;
 
 	private const int MixRate = 22050;
 
@@ -26,7 +30,6 @@ public partial class WarRoomAudio : Node
 			AddChild(_pool[i]);
 		}
 
-		// Soft, dry tactile microswitch tick (non-fatiguing for frequent UI clicks)
 		Random noiseRng = new Random(1337);
 		_sfxSoftTick = BuildTone(0.018f, (t, d) =>
 		{
@@ -36,7 +39,6 @@ public partial class WarRoomAudio : Node
 			return (body * 0.45f + snap * 0.35f) * env;
 		});
 
-		// Crisp upward micro-chime for Save / Add / Transfer confirmations
 		_sfxConfirm = BuildTone(0.065f, (t, d) =>
 		{
 			float env = Mathf.Exp(-t * 58f);
@@ -44,7 +46,6 @@ public partial class WarRoomAudio : Node
 			return Mathf.Sin(2f * Mathf.Pi * freq * t) * env * 0.32f;
 		});
 
-		// Muted low thud for Cancel / Delete actions
 		_sfxCancel = BuildTone(0.055f, (t, d) =>
 		{
 			float env = Mathf.Exp(-t * 70f);
@@ -86,6 +87,50 @@ public partial class WarRoomAudio : Node
 			float localT = beep1 ? t : t - 0.13f;
 			float env = Mathf.Exp(-localT * 18f);
 			return (Mathf.Sin(2f * Mathf.Pi * 260f * t) + 0.4f * Mathf.Sin(2f * Mathf.Pi * 390f * t)) * env * 0.28f;
+		});
+
+		// ~2.1s rising CIC uplink carrier sweep
+		_sfxUplinkRising = BuildTone(2.10f, (t, d) =>
+		{
+			float p = t / d;
+			float fadeIn = Mathf.Min(1f, t / 0.22f);
+			float fadeOut = Mathf.Min(1f, (d - t) / 0.18f);
+			float env = fadeIn * fadeOut;
+
+			// Integrated phase for smooth pitch rise (130 Hz -> 430 Hz)
+			float f0 = 130f, f1 = 430f;
+			float phase = 2f * Mathf.Pi * (f0 * t + 0.5f * (f1 - f0) * t * t / d);
+			float pulse = 0.78f + 0.22f * Mathf.Sin(2f * Mathf.Pi * Mathf.Lerp(4.5f, 13.0f, p) * t);
+
+			float baseWave = Mathf.Sin(phase) * 0.50f;
+			float fifth = Mathf.Sin(phase * 1.5f) * 0.24f * p;
+			float octave = Mathf.Sin(phase * 2.0f) * 0.14f * (p * p);
+			return (baseWave + fifth + octave) * pulse * env * 0.34f;
+		});
+
+		// Crisp intercom two-tone join chime (D5 -> A5)
+		_sfxPeerJoined = BuildTone(0.32f, (t, d) =>
+		{
+			float s1 = t < 0.13f ? Mathf.Sin(2f * Mathf.Pi * 587.33f * t) * Mathf.Exp(-t * 16f) : 0f;
+			float s2 = t >= 0.10f ? Mathf.Sin(2f * Mathf.Pi * 880.00f * (t - 0.10f)) * Mathf.Exp(-(t - 0.10f) * 11f) : 0f;
+			return (s1 * 0.65f + s2 * 0.85f) * 0.32f;
+		});
+
+		// Subtle telemetry ping for fleet/station updates
+		_sfxNotify = BuildTone(0.22f, (t, d) =>
+		{
+			float s1 = t < 0.09f ? Mathf.Sin(2f * Mathf.Pi * 739.99f * t) * Mathf.Exp(-t * 22f) : 0f;
+			float s2 = t >= 0.08f ? Mathf.Sin(2f * Mathf.Pi * 987.77f * (t - 0.08f)) * Mathf.Exp(-(t - 0.08f) * 16f) : 0f;
+			return (s1 + s2) * 0.28f;
+		});
+
+		// Distinct 3-note comms hail for incoming Trade Requests
+		_sfxTradeIncoming = BuildTone(0.36f, (t, d) =>
+		{
+			float n1 = t < 0.10f ? Mathf.Sin(2f * Mathf.Pi * 523.25f * t) * Mathf.Exp(-t * 18f) : 0f;
+			float n2 = (t >= 0.10f && t < 0.21f) ? Mathf.Sin(2f * Mathf.Pi * 659.25f * (t - 0.10f)) * Mathf.Exp(-(t - 0.10f) * 18f) : 0f;
+			float n3 = t >= 0.21f ? Mathf.Sin(2f * Mathf.Pi * 783.99f * (t - 0.21f)) * Mathf.Exp(-(t - 0.21f) * 12f) : 0f;
+			return (n1 + n2 + n3) * 0.32f;
 		});
 	}
 
@@ -129,4 +174,8 @@ public partial class WarRoomAudio : Node
 	public void PlayUndo() => PlayStream(_sfxUndo, -13f);
 	public void PlayResearch() => PlayStream(_sfxResearch, -11f);
 	public void PlayAlert() => PlayStream(_sfxAlert, -12f);
+	public void PlayUplinkRising() => PlayStream(_sfxUplinkRising, -15f);
+	public void PlayPeerJoined() => PlayStream(_sfxPeerJoined, -13f);
+	public void PlayNotify() => PlayStream(_sfxNotify, -15f);
+	public void PlayTradeIncoming() => PlayStream(_sfxTradeIncoming, -12f);
 }

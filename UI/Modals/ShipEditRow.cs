@@ -88,4 +88,15 @@ public partial class ShipEditRow : HBoxContainer
 		_compBox.Value = shipData.Components;
 		_fuelBox.Value = shipData.Fuel;
 	}
+
+	public void SetCommanderMode(bool commanderOnly)
+	{
+		_nameInput.Editable = !commanderOnly;
+		_minBox.Editable = !commanderOnly;
+		_gasBox.Editable = !commanderOnly;
+		_compBox.Editable = !commanderOnly;
+		_fuelBox.Editable = !commanderOnly;
+		_deleteBtn.Visible = !commanderOnly;
+		_loadoutInput.Editable = true;
+	}
 }

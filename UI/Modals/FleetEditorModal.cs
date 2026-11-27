@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 
 public partial class FleetEditorModal : ColorRect
@@ -10,8 +11,8 @@ public partial class FleetEditorModal : ColorRect
 
 	private Fleet _originalFleet;
 	private Fleet _workingFleet;
-
 	private CampaignLedger _masterLedger;
+	private bool _commanderMode = false;
 
 	private PackedScene _shipRowScene = GD.Load<PackedScene>(ScenePaths.ShipEditRow);
 
@@ -19,6 +20,7 @@ public partial class FleetEditorModal : ColorRect
 	private LineEdit _fleetNameInput;
 	private VBoxContainer _shipsContainer;
 
+	private Control _addShipBox;
 	private LineEdit _newShipNameInput;
 	private OptionButton _newShipClassSelector;
 	private Button _addShipBtn;
@@ -26,6 +28,11 @@ public partial class FleetEditorModal : ColorRect
 	private Button _deleteFleetBtn;
 	private Button _cancelBtn;
 	private Button _saveBtn;
+
+	// Code-injected ownership row
+	private HBoxContainer _ownerRow;
+	private OptionButton _ownerSelector;
+	private Godot.Label _modeHintLabel;
 
 	private bool _isDragging = false;
 
@@ -35,6 +42,7 @@ public partial class FleetEditorModal : ColorRect
 		_fleetNameInput = GetNode<LineEdit>("Window/VBoxContainer/FleetNameInput");
 		_shipsContainer = GetNode<VBoxContainer>("Window/VBoxContainer/ScrollContainer/ShipsContainer");
 
+		_addShipBox = GetNode<Control>("Window/VBoxContainer/AddShipBox");
 		_newShipNameInput = GetNode<LineEdit>("Window/VBoxContainer/AddShipBox/NewShipName");
 		_newShipClassSelector = GetNode<OptionButton>("Window/VBoxContainer/AddShipBox/NewShipClass");
 		_addShipBtn = GetNode<Button>("Window/VBoxContainer/AddShipBox/AddShipBtn");
@@ -43,13 +51,46 @@ public partial class FleetEditorModal : ColorRect
 		_cancelBtn = GetNode<Button>("Window/VBoxContainer/BottomButtons/CancelBtn");
 		_saveBtn = GetNode<Button>("Window/VBoxContainer/BottomButtons/SaveBtn");
 
+		BuildOwnershipRow();
+
 		_windowNode.GuiInput += OnWindowGuiInput;
-		_fleetNameInput.TextChanged += (newText) => _workingFleet.Name = newText;
+		_fleetNameInput.TextChanged += (newText) => { if (_workingFleet != null) _workingFleet.Name = newText; };
 
 		_addShipBtn.Pressed += OnAddShip;
 		_deleteFleetBtn.Pressed += () => OnDeleteFleetRequested?.Invoke(_originalFleet);
 		_cancelBtn.Pressed += () => OnCancelRequested?.Invoke();
 		_saveBtn.Pressed += () => OnSaveRequested?.Invoke(_originalFleet, _workingFleet);
+	}
+
+	private void BuildOwnershipRow()
+	{
+		Node mainVBox = GetNode("Window/VBoxContainer");
+		int insertIdx = _fleetNameInput.GetIndex() + 1;
+
+		_ownerRow = new HBoxContainer();
+		_ownerRow.AddThemeConstantOverride("separation", 8);
+
+		_ownerRow.AddChild(new Godot.Label { Text = "Assigned Command:" });
+
+		_ownerSelector = new OptionButton { CustomMinimumSize = new Vector2(210, 0) };
+		_ownerSelector.ItemSelected += (idx) =>
+		{
+			if (_workingFleet != null)
+				_workingFleet.Owner = _ownerSelector.GetItemText((int)idx);
+		};
+		_ownerRow.AddChild(_ownerSelector);
+
+		_modeHintLabel = new Godot.Label
+		{
+			Text = "",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			HorizontalAlignment = HorizontalAlignment.Right
+		};
+		_modeHintLabel.AddThemeColorOverride("font_color", new Color(0.65f, 0.80f, 0.95f));
+		_ownerRow.AddChild(_modeHintLabel);
+
+		mainVBox.AddChild(_ownerRow);
+		mainVBox.MoveChild(_ownerRow, insertIdx);
 	}
 
 	private void OnWindowGuiInput(InputEvent @event)
@@ -67,6 +108,7 @@ public partial class FleetEditorModal : ColorRect
 
 	private void OnAddShip()
 	{
+		if (_commanderMode) return;
 		string newName = _newShipNameInput.Text.Trim();
 		if (string.IsNullOrEmpty(newName)) return;
 
@@ -77,18 +119,40 @@ public partial class FleetEditorModal : ColorRect
 		RedrawRows();
 	}
 
-	public void SetupModal(Fleet fleetData, CampaignLedger masterLedger)
+	public void SetupModal(Fleet fleetData, CampaignLedger masterLedger, bool commanderMode = false)
 	{
 		_originalFleet = fleetData;
 		_masterLedger = masterLedger;
+		_commanderMode = commanderMode;
 
 		string json = JsonSerializer.Serialize(fleetData);
 		_workingFleet = JsonSerializer.Deserialize<Fleet>(json);
 
 		_fleetNameInput.Text = _workingFleet.Name;
+		_fleetNameInput.Editable = !commanderMode;
 
-		Vector2 screenSize = GetViewportRect().Size;
-		_windowNode.Position = new Vector2((screenSize.X - 600) / 2, (screenSize.Y - 400) / 2);
+		_addShipBox.Visible = !commanderMode;
+		_deleteFleetBtn.Visible = !commanderMode;
+		_ownerSelector.Disabled = commanderMode;
+		_saveBtn.Text = commanderMode ? "Submit Loadout Updates" : "Save Changes";
+		_modeHintLabel.Text = commanderMode
+			? "Commander View: Edit ship Loadout / Ammo notes and submit to High Command."
+			: "";
+
+		// Populate owner dropdown
+		_ownerSelector.Clear();
+		List<string> owners = _masterLedger.GetAssignableOwnerOptions(isStation: false);
+		string currentOwner = string.IsNullOrWhiteSpace(_workingFleet.Owner) ? "Unassigned" : _workingFleet.Owner;
+		if (!owners.Contains(currentOwner)) owners.Add(currentOwner);
+
+		int selectIdx = 0;
+		for (int i = 0; i < owners.Count; i++)
+		{
+			_ownerSelector.AddItem(owners[i]);
+			if (owners[i].Equals(currentOwner, StringComparison.OrdinalIgnoreCase))
+				selectIdx = i;
+		}
+		_ownerSelector.Select(selectIdx);
 
 		_newShipClassSelector.Clear();
 		foreach (var shipClass in _masterLedger.ShipClasses)
@@ -114,10 +178,12 @@ public partial class FleetEditorModal : ColorRect
 
 			newRow.OnDeleteRequested += (shipToDelete) =>
 			{
+				if (_commanderMode) return;
 				_workingFleet.Ships.Remove(shipToDelete);
 				RedrawRows();
 			};
 			newRow.SetupRow(ship, _masterLedger);
+			newRow.SetCommanderMode(_commanderMode);
 		}
 	}
 }
