@@ -1,7 +1,11 @@
 # Godot 4+ & C# build files
 .godot/
+.mono/
+.vs/
 bin/
 obj/
+*.tmp
+*.user
 *.translation
 export_presets.cfg
 

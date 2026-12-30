@@ -19,6 +19,10 @@ public partial class WarRoomAudio : Node
 	private AudioStreamWav _sfxPeerJoined;
 	private AudioStreamWav _sfxNotify;
 	private AudioStreamWav _sfxTradeIncoming;
+	private AudioStreamWav _sfxBattleStart;
+	private AudioStreamWav _sfxBattleVictory;
+	private AudioStreamWav _sfxBattleDefeat;
+	private AudioStreamWav _sfxBattleWithdrawal;
 
 	private const int MixRate = 22050;
 
@@ -132,6 +136,55 @@ public partial class WarRoomAudio : Node
 			float n3 = t >= 0.21f ? Mathf.Sin(2f * Mathf.Pi * 783.99f * (t - 0.21f)) * Mathf.Exp(-(t - 0.21f) * 12f) : 0f;
 			return (n1 + n2 + n3) * 0.32f;
 		});
+
+		// Dual-pulse battle stations klaxon + low sub-carrier
+		_sfxBattleStart = BuildTone(0.95f, (t, d) =>
+		{
+			float sub = Mathf.Sin(2f * Mathf.Pi * 82f * t) * 0.25f * Mathf.Min(1f, (d - t) / 0.2f);
+			bool p1 = t < 0.36f;
+			bool p2 = t >= 0.48f && t < 0.88f;
+			float horn = 0f;
+			if (p1 || p2)
+			{
+				float lt = p1 ? t : t - 0.48f;
+				float freq = Mathf.Lerp(290f, 220f, lt / 0.38f);
+				float env = Mathf.Sin(Mathf.Pi * Mathf.Min(1f, lt / 0.04f)) * Mathf.Exp(-lt * 3.8f);
+				horn = (Mathf.Sin(2f * Mathf.Pi * freq * t) * 0.65f +
+						Mathf.Sin(2f * Mathf.Pi * freq * 1.5f * t) * 0.35f) * env;
+			}
+			return (sub + horn * 0.55f) * 0.45f;
+		});
+
+		// Ascending triumphant major fanfare (C4 -> G4 -> C5 -> E5)
+		_sfxBattleVictory = BuildTone(1.15f, (t, d) =>
+		{
+			float env = Mathf.Min(1f, t / 0.05f) * Mathf.Exp(-t * 2.4f);
+			float c4 = Mathf.Sin(2f * Mathf.Pi * 261.63f * t) * 0.45f;
+			float g4 = t > 0.09f ? Mathf.Sin(2f * Mathf.Pi * 392.00f * t) * 0.45f : 0f;
+			float c5 = t > 0.20f ? Mathf.Sin(2f * Mathf.Pi * 523.25f * t) * 0.50f : 0f;
+			float e5 = t > 0.32f ? Mathf.Sin(2f * Mathf.Pi * 659.25f * t) * 0.45f : 0f;
+			float g5 = t > 0.44f ? Mathf.Sin(2f * Mathf.Pi * 783.99f * t) * 0.35f : 0f;
+			return (c4 + g4 + c5 + e5 + g5) * env * 0.26f;
+		});
+
+		// Solemn descending minor brass tone (D3 -> C3 -> A2)
+		_sfxBattleDefeat = BuildTone(1.25f, (t, d) =>
+		{
+			float env = Mathf.Min(1f, t / 0.08f) * Mathf.Exp(-t * 1.9f);
+			float freq = t < 0.40f ? 146.83f : (t < 0.80f ? 130.81f : 110.00f);
+			float s1 = Mathf.Sin(2f * Mathf.Pi * freq * t) * 0.55f;
+			float s2 = Mathf.Sin(2f * Mathf.Pi * (freq * 1.498f) * t) * 0.28f;
+			float s3 = Mathf.Sin(2f * Mathf.Pi * (freq * 2.0f) * t) * 0.14f;
+			return (s1 + s2 + s3) * env * 0.40f;
+		});
+
+		// Crisp two-tone tactical disengage ping (A4 -> E4)
+		_sfxBattleWithdrawal = BuildTone(0.65f, (t, d) =>
+		{
+			float n1 = t < 0.25f ? Mathf.Sin(2f * Mathf.Pi * 440.0f * t) * Mathf.Exp(-t * 9f) : 0f;
+			float n2 = t >= 0.22f ? Mathf.Sin(2f * Mathf.Pi * 329.63f * (t - 0.22f)) * Mathf.Exp(-(t - 0.22f) * 6.5f) : 0f;
+			return (n1 * 0.55f + n2 * 0.65f) * 0.38f;
+		});
 	}
 
 	private AudioStreamWav BuildTone(float duration, Func<float, float, float> sampleFunc)
@@ -178,4 +231,8 @@ public partial class WarRoomAudio : Node
 	public void PlayPeerJoined() => PlayStream(_sfxPeerJoined, -13f);
 	public void PlayNotify() => PlayStream(_sfxNotify, -15f);
 	public void PlayTradeIncoming() => PlayStream(_sfxTradeIncoming, -12f);
+	public void PlayBattleStart() => PlayStream(_sfxBattleStart, -10f);
+	public void PlayBattleVictory() => PlayStream(_sfxBattleVictory, -10f);
+	public void PlayBattleDefeat() => PlayStream(_sfxBattleDefeat, -10f);
+	public void PlayBattleWithdrawal() => PlayStream(_sfxBattleWithdrawal, -11f);
 }

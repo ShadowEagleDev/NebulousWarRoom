@@ -19,6 +19,8 @@ public partial class NetworkManager : Node
 	public PlayerAccount LocalAccount { get; private set; }
 	public Dictionary<long, PlayerAccount> ConnectedPlayers { get; } = new Dictionary<long, PlayerAccount>();
 	public List<TradeOffer> PendingTrades { get; } = new List<TradeOffer>();
+	public bool IsBattleActive { get; private set; } = false;
+	public string ActiveBattleTitle { get; private set; } = "";
 
 	// Provided by DashboardUI on the GM Host
 	public Func<CampaignLedger> LedgerProvider;
@@ -37,6 +39,9 @@ public partial class NetworkManager : Node
 	public Action<string, string> OnServerNotification;
 	public Action<TradeOffer> OnTradeOfferReceived;
 	public Action OnPendingTradesChanged;
+	public Action<string> OnBattleStarted;
+	public Action OnBattleAborted;
+	public Action<BattleResolutionPayload> OnBattleResolved;
 
 	private CampaignLedger _lastBroadcastLedger;
 	private string _pendingCallsign = "";
@@ -123,6 +128,8 @@ public partial class NetworkManager : Node
 		Mode = SessionMode.None;
 		OnPeersChanged?.Invoke();
 		OnPendingTradesChanged?.Invoke();
+		IsBattleActive = false;
+		ActiveBattleTitle = "";
 	}
 
 	public void KickPeer(long peerId)
@@ -474,6 +481,10 @@ public partial class NetworkManager : Node
 		string ledgerJson = JsonSerializer.Serialize(ledger);
 
 		RpcId(senderId, MethodName.RpcLoginApproved, accountJson, ledgerJson);
+		if (IsBattleActive)
+		{
+			RpcId(senderId, MethodName.RpcBattleStarted, ActiveBattleTitle);
+		}
 		OnLogMessage?.Invoke($"[color=#55ee88]{account.RankTitle} {account.Callsign} connected (Peer #{senderId}).[/color]");
 		WarRoomUX.PlayPeerJoined();
 
@@ -709,5 +720,88 @@ public partial class NetworkManager : Node
 
 		OnPendingTradesChanged?.Invoke();
 		OnTradeOfferReceived?.Invoke(offer);
+	}
+
+	// --- BATTLE RESOLVER SYNCHRONIZATION (2.3c) ---
+
+	public void StartBattle(string battleTitle)
+	{
+		if (!IsGameMaster) return;
+
+		IsBattleActive = true;
+		ActiveBattleTitle = string.IsNullOrWhiteSpace(battleTitle) ? "Sector Engagement" : battleTitle.Trim();
+
+		OnLogMessage?.Invoke($"[color=#ff5555][b]⚔ BATTLE STATIONS — {ActiveBattleTitle} initiated. All terminals locked.[/b][/color]");
+		OnBattleStarted?.Invoke(ActiveBattleTitle);
+
+		if (IsHosting && ConnectedPlayers.Count > 0)
+		{
+			foreach (long peerId in ConnectedPlayers.Keys.ToList())
+				RpcId(peerId, MethodName.RpcBattleStarted, ActiveBattleTitle);
+		}
+	}
+
+	public void AbortBattle()
+	{
+		if (!IsGameMaster) return;
+
+		IsBattleActive = false;
+		ActiveBattleTitle = "";
+		OnLogMessage?.Invoke("[color=#ffaa44]Combat lockout cancelled by High Command.[/color]");
+		OnBattleAborted?.Invoke();
+
+		if (IsHosting && ConnectedPlayers.Count > 0)
+		{
+			foreach (long peerId in ConnectedPlayers.Keys.ToList())
+				RpcId(peerId, MethodName.RpcBattleAborted);
+		}
+	}
+
+	public void BroadcastBattleResolved(CampaignLedger ledger, BattleResolutionPayload payload)
+	{
+		if (!IsGameMaster || payload == null) return;
+
+		IsBattleActive = false;
+		ActiveBattleTitle = "";
+
+		BroadcastLedger(ledger, emitDiffNotifications: false);
+
+		string payloadJson = JsonSerializer.Serialize(payload);
+		OnBattleResolved?.Invoke(payload);
+
+		if (IsHosting && ConnectedPlayers.Count > 0)
+		{
+			foreach (long peerId in ConnectedPlayers.Keys.ToList())
+				RpcId(peerId, MethodName.RpcBattleResolved, payloadJson);
+		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcBattleStarted(string battleTitle)
+	{
+		if (!IsClient) return;
+		IsBattleActive = true;
+		ActiveBattleTitle = battleTitle;
+		OnBattleStarted?.Invoke(battleTitle);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcBattleAborted()
+	{
+		if (!IsClient) return;
+		IsBattleActive = false;
+		ActiveBattleTitle = "";
+		OnBattleAborted?.Invoke();
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcBattleResolved(string payloadJson)
+	{
+		if (!IsClient) return;
+		IsBattleActive = false;
+		ActiveBattleTitle = "";
+		BattleResolutionPayload payload = JsonSerializer.Deserialize<BattleResolutionPayload>(payloadJson);
+		if (payload != null)
+			OnBattleResolved?.Invoke(payload);
 	}
 }

@@ -16,6 +16,18 @@ public class Ship
 	public int Components { get; set; }
 	public int Fuel { get; set; }
 	public string AmmoLoad { get; set; } = "Standard";
+	public string DamageStatus { get; set; } = "Operational";
+	public string WreckStatus { get; set; } = "Operational"; // Operational, Damaged, Wreck, Annihilated, Towed
+	public string LastXmlShipKey { get; set; } = "";
+	public float StructureHP { get; set; } = 0f;
+	public int CrewLost { get; set; } = 0;
+	public int DcRestoresConsumed { get; set; } = 0;
+	public int FieldRestoresAvailable { get; set; } = 0;
+	public List<ShipPartStatus> DamagedParts { get; set; } = new List<ShipPartStatus>();
+	public List<ShipMagazineStatus> MagazineStates { get; set; } = new List<ShipMagazineStatus>();
+	public string HullSaveKey { get; set; } = "";
+	public float MaxStructureHP { get; set; } = 0f;
+	public int FieldRestoresCapacity { get; set; } = 0;
 }
 
 // 2. THE FLEET
@@ -23,6 +35,7 @@ public class Fleet
 {
 	public string Name { get; set; } = "New Fleet";
 	public string Owner { get; set; } = "Unassigned";
+	public List<string> TowedWreckNames { get; set; } = new List<string>();
 	public List<Ship> Ships { get; set; } = new List<Ship>();
 
 	[JsonIgnore] public int TotalMinerals => Ships.Sum(s => s.Minerals);
@@ -118,6 +131,7 @@ public class CampaignLedger
 	public string CampaignBriefing { get; set; } = "All battlegroups report ready. Check Fleet Logistics and await orders from Command.";
 	public bool AllowPlayerResearch { get; set; } = true;
 	public List<PlayerAccount> Accounts { get; set; } = new List<PlayerAccount>();
+	public List<string> SalvagedConsumables { get; set; } = new List<string>();
 
 	public CampaignLedger()
 	{
@@ -704,4 +718,51 @@ public class TradeOffer
 		string hub = string.IsNullOrWhiteSpace(TargetEntityName) ? "" : $" @ {TargetEntityName}";
 		return $"Give [{give}] for [{get}]{hub}";
 	}
+}
+
+// 11. POST-BATTLE DAMAGE SYNC PAYLOAD
+public class ShipDamageSyncEntry
+{
+	public string ShipName { get; set; } = "";
+	public string DamageStatus { get; set; } = "Operational";
+	public string DetailNote { get; set; } = "";
+}
+
+// 12. PERSISTENT SHIP DAMAGE & BATTLE RESOLUTION MODELS (2.3c / 2.4)
+public class ShipPartStatus
+{
+	public string PartKey { get; set; } = "";
+	public string DisplayName { get; set; } = "";
+	public bool IsComponent { get; set; }
+	public bool Destroyed { get; set; }
+	public float HP { get; set; }
+	public float RepairFloor { get; set; }
+	public float EstimatedMaxHP { get; set; }
+	public float FunctioningThreshold { get; set; }
+}
+
+public class ShipMagazineStatus
+{
+	public string MagazineKey { get; set; } = "";
+	public string MunitionKey { get; set; } = "";
+	public string DisplayName { get; set; } = "";
+	public int InitialQty { get; set; }
+	public int Expended { get; set; }
+}
+
+public class BattleResolutionPayload
+{
+	public string BattleTitle { get; set; } = "Sector Engagement";
+	public string Outcome { get; set; } = "Victory"; // Victory, Defeat, Withdrawal
+	public string SummaryText { get; set; } = "";
+
+	public int AwardCredits { get; set; }
+	public int AwardMinerals { get; set; }
+	public int AwardGas { get; set; }
+	public int AwardComponents { get; set; }
+	public int AwardFuel { get; set; }
+	public string TargetEntityName { get; set; } = "";
+	public bool TargetIsStation { get; set; } = true;
+	public string ConsumablesAwarded { get; set; } = "";
+	public int AlliedShipsSynced { get; set; }
 }

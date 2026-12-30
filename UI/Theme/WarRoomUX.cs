@@ -515,6 +515,10 @@ public partial class WarRoomUX : Node
 	public static void PlayConfirmFeedback() => Instance?._audio?.PlayConfirm();
 	public static void PlayCancelFeedback() => Instance?._audio?.PlayCancel();
 	public static void PlayAlertFeedback() => Instance?._audio?.PlayAlert();
+	public static void PlayBattleStart() => Instance?._audio?.PlayBattleStart();
+	public static void PlayBattleVictory() => Instance?._audio?.PlayBattleVictory();
+	public static void PlayBattleDefeat() => Instance?._audio?.PlayBattleDefeat();
+	public static void PlayBattleWithdrawal() => Instance?._audio?.PlayBattleWithdrawal();
 
 	public static void PulseControl(Control ctrl, Color flashColor)
 	{

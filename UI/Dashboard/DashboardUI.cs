@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Text.Json;
 
@@ -22,6 +23,10 @@ public partial class DashboardUI : Control
 	private Button _settingsBtn;
 	private Button _transferBtn;
 	private Button _tradesBtn;
+	private Button _startBattleBtn;
+	private BattleResolverOverlay _battleOverlay;
+	private ConfirmationDialog _startBattlePrompt;
+	private LineEdit _battleTitleInput;
 	private Button _commsBtn;
 
 	private Godot.Label _creditsLabel;
@@ -257,6 +262,15 @@ public partial class DashboardUI : Control
 	{
 		Node topBar = _cycleLabel.GetParent();
 
+		_startBattleBtn = new Button
+		{
+			Name = "StartBattleBtn",
+			Text = "⚔ Start Battle"
+		};
+		_startBattleBtn.AddThemeColorOverride("font_color", new Color(1f, 0.48f, 0.42f));
+		_startBattleBtn.Pressed += OnOpenStartBattlePrompt;
+		topBar.AddChild(_startBattleBtn);
+
 		_tradesBtn = new Button
 		{
 			Name = "TradesBtn",
@@ -349,6 +363,46 @@ public partial class DashboardUI : Control
 
 		_tradeReviewModal = new TradeReviewModal();
 		sceneRoot.AddChild(_tradeReviewModal);
+		_battleOverlay = new BattleResolverOverlay
+		{
+			LedgerProvider = () => _activeLedger
+		};
+		_battleOverlay.OnCommitBattleResolution += HandleCommitBattleResolution;
+		sceneRoot.AddChild(_battleOverlay);
+
+		NetworkManager.Instance.OnBattleStarted += (title) =>
+		{
+			_battleOverlay?.EnterCombatLockout(title, NetworkManager.Instance.IsGameMaster);
+		};
+		NetworkManager.Instance.OnBattleAborted += () =>
+		{
+			_battleOverlay?.CloseAborted();
+		};
+		NetworkManager.Instance.OnBattleResolved += (payload) =>
+		{
+			_battleOverlay?.ShowOutcomeBanner(payload);
+			if (NetworkManager.Instance.IsClient)
+			{
+				string col = payload.Outcome == "Victory" ? "#55ee88" : (payload.Outcome == "Defeat" ? "#ff6666" : "#ffcc44");
+				_historyLog.AppendText($"[color={col}][b]⚔ {payload.BattleTitle} — {payload.Outcome.ToUpper()}[/b] ({payload.SummaryText})[/color]\n");
+			}
+		};
+
+		_startBattlePrompt = new ConfirmationDialog
+		{
+			Title = "Initiate Combat Lockout",
+			OkButtonText = "Engage Battle Stations"
+		};
+		VBoxContainer promptBox = new VBoxContainer();
+		promptBox.AddChild(new Godot.Label { Text = "Enter Battle / Sector Name (locks all Commander terminals):" });
+		_battleTitleInput = new LineEdit { Text = $"Battle of Cycle {_activeLedger.CurrentCycle}" };
+		promptBox.AddChild(_battleTitleInput);
+		_startBattlePrompt.AddChild(promptBox);
+		_startBattlePrompt.Confirmed += () =>
+		{
+			NetworkManager.Instance?.StartBattle(_battleTitleInput.Text);
+		};
+		AddChild(_startBattlePrompt);
 
 		NetworkManager.Instance.OnTradeOfferReceived += (_) =>
 		{
@@ -408,6 +462,7 @@ public partial class DashboardUI : Control
 
 		_undoBtn.Visible = isGm;
 		_advanceBtn.Visible = isGm;
+		if (_startBattleBtn != null) _startBattleBtn.Visible = isGm;
 		_saveBtn.Visible = isGm;
 		_loadBtn.Visible = isGm;
 		_settingsBtn.Visible = isGm;
@@ -630,6 +685,246 @@ public partial class DashboardUI : Control
 
 		_fleetNameInput.Text = "";
 		SyncAndRefresh();
+	}
+
+	public CampaignLedger GetActiveLedger() => _activeLedger;
+
+	public void ImportFleetFromXml(Fleet importedFleet, string logSummary)
+	{
+		if (importedFleet == null) return;
+		SaveUndoSnapshot();
+		_activeLedger.Fleets.Add(importedFleet);
+		_historyLog.AppendText($"[color=#55ee88]{logSummary}[/color]\n");
+		WarRoomUX.PlayResearchFeedback();
+		SyncAndRefresh();
+	}
+
+	public bool TryBillDrydockService(string stationName, int compCost, int creditCost, string shipName, string actionLabel, out string message)
+	{
+		message = "";
+		if (creditCost > _activeLedger.GlobalCredits)
+		{
+			message = $"Insufficient Global Credits (need {creditCost}, have {_activeLedger.GlobalCredits}).";
+			return false;
+		}
+
+		Station station = null;
+		if (compCost > 0)
+		{
+			station = _activeLedger.Stations.Find(s => s.Name == stationName);
+			if (station == null)
+			{
+				message = $"Drydock station '{stationName}' not found.";
+				return false;
+			}
+			if (station.StoredComponents < compCost)
+			{
+				message = $"{station.Name} lacks Components (need {compCost}, have {station.StoredComponents}).";
+				return false;
+			}
+		}
+
+		SaveUndoSnapshot();
+
+		if (station != null && compCost > 0)
+			station.StoredComponents -= compCost;
+
+		if (creditCost > 0)
+			_activeLedger.GlobalCredits -= creditCost;
+
+		// If the ship is tracked in the ledger and this included hull repair, mark it Operational
+		if (actionLabel.Contains("Repair", StringComparison.OrdinalIgnoreCase) ||
+			actionLabel.Contains("Reset", StringComparison.OrdinalIgnoreCase))
+		{
+			foreach (Fleet fl in _activeLedger.Fleets)
+			{
+				foreach (Ship sh in fl.Ships)
+				{
+					if (MatchesShipName(sh.Name, shipName))
+						sh.DamageStatus = "Operational";
+				}
+			}
+		}
+
+		string costStr = $"{compCost} Comp, {creditCost} Cr" + (station != null ? $" @ {station.Name}" : "");
+		message = $"Drydock {actionLabel} on '{shipName}' ({costStr}).";
+		_historyLog.AppendText($"[color=#55ee88]- {message}[/color]\n");
+		WarRoomUX.PlayConfirmFeedback();
+		SyncAndRefresh();
+		return true;
+	}
+
+	public int ApplyBattleDamageToLedger(List<ShipDamageSyncEntry> entries)
+	{
+		if (entries == null || entries.Count == 0) return 0;
+
+		SaveUndoSnapshot();
+		int matched = 0;
+
+		foreach (ShipDamageSyncEntry entry in entries)
+		{
+			foreach (Fleet fl in _activeLedger.Fleets)
+			{
+				foreach (Ship sh in fl.Ships)
+				{
+					if (MatchesShipName(sh.Name, entry.ShipName))
+					{
+						sh.DamageStatus = entry.DamageStatus;
+						matched++;
+					}
+				}
+			}
+		}
+
+
+
+		if (matched > 0)
+		{
+			_historyLog.AppendText($"[color=#ffbb44]- Synced post-battle status to {matched} ship(s) in Campaign Ledger.[/color]\n");
+			WarRoomUX.PlayNotifyFeedback();
+			SyncAndRefresh();
+		}
+
+		return matched;
+	}
+
+	private void OnOpenStartBattlePrompt()
+	{
+		_battleTitleInput.Text = $"Sector Engagement — Cycle {_activeLedger.CurrentCycle}";
+		_startBattlePrompt.PopupCentered(new Vector2I(430, 130));
+	}
+
+	private void HandleCommitBattleResolution(BattleResolutionPayload payload, List<ParsedShipState> alliedShips, bool syncAlliedDamage)
+	{
+		SaveUndoSnapshot();
+
+		if (payload.AwardCredits > 0)
+			_activeLedger.GlobalCredits += payload.AwardCredits;
+
+		bool hasCargo = payload.AwardMinerals + payload.AwardGas + payload.AwardComponents + payload.AwardFuel > 0;
+		if (hasCargo && !string.IsNullOrWhiteSpace(payload.TargetEntityName))
+		{
+			if (payload.TargetIsStation)
+			{
+				Station st = _activeLedger.Stations.Find(s => s.Name == payload.TargetEntityName);
+				if (st != null)
+				{
+					st.StoredMinerals += payload.AwardMinerals;
+					st.StoredGas += payload.AwardGas;
+					st.StoredComponents += payload.AwardComponents;
+					st.StoredFuel += payload.AwardFuel;
+				}
+			}
+			else
+			{
+				Fleet fl = _activeLedger.Fleets.Find(f => f.Name == payload.TargetEntityName);
+				if (fl != null && fl.Ships.Count > 0)
+				{
+					int remM = payload.AwardMinerals, remG = payload.AwardGas, remC = payload.AwardComponents, remF = payload.AwardFuel;
+					foreach (Ship sh in fl.Ships)
+					{
+						ShipClassDef r = _activeLedger.ShipClasses.Find(c => c.ClassName == sh.ShipClass);
+						int capM = r?.MaxMinerals ?? 99999;
+						int capG = r?.MaxGas ?? 99999;
+						int capC = r?.MaxComponents ?? 99999;
+						int capF = r?.MaxFuel ?? 99999;
+
+						if (remM > 0) { int a = Math.Min(remM, Math.Max(0, capM - sh.Minerals)); sh.Minerals += a; remM -= a; }
+						if (remG > 0) { int a = Math.Min(remG, Math.Max(0, capG - sh.Gas)); sh.Gas += a; remG -= a; }
+						if (remC > 0) { int a = Math.Min(remC, Math.Max(0, capC - sh.Components)); sh.Components += a; remC -= a; }
+						if (remF > 0) { int a = Math.Min(remF, Math.Max(0, capF - sh.Fuel)); sh.Fuel += a; remF -= a; }
+					}
+					if (remM + remG + remC + remF > 0)
+					{
+						fl.Ships[0].Minerals += remM;
+						fl.Ships[0].Gas += remG;
+						fl.Ships[0].Components += remC;
+						fl.Ships[0].Fuel += remF;
+					}
+				}
+			}
+		}
+
+		if (!string.IsNullOrWhiteSpace(payload.ConsumablesAwarded))
+		{
+			_activeLedger.SalvagedConsumables ??= new List<string>();
+			_activeLedger.SalvagedConsumables.Add($"[Cycle {_activeLedger.CurrentCycle} — {payload.BattleTitle}] {payload.ConsumablesAwarded}");
+		}
+
+		int syncedCount = 0;
+		if (syncAlliedDamage && alliedShips != null && alliedShips.Count > 0)
+		{
+			foreach (ParsedShipState parsed in alliedShips)
+			{
+				foreach (Fleet fl in _activeLedger.Fleets)
+				{
+					foreach (Ship sh in fl.Ships)
+					{
+						if (!MatchesShipName(sh.Name, parsed.Name)) continue;
+
+						sh.LastXmlShipKey = parsed.ShipKey;
+						sh.HullSaveKey = parsed.HullSaveKey;
+						sh.DamageStatus = parsed.ShortDamageSummary;
+						sh.WreckStatus = parsed.WreckStateLabel;
+						sh.StructureHP = parsed.StructureHP;
+						sh.MaxStructureHP = parsed.MaxStructureHP;
+						sh.CrewLost = parsed.CrewLost;
+						sh.DcRestoresConsumed = parsed.DcRestoresUsed;
+						sh.FieldRestoresCapacity = parsed.TotalRestoreCapacity;
+						sh.FieldRestoresAvailable = parsed.RemainingRestores;
+
+						sh.DamagedParts = parsed.DamagedParts.Select(p => new ShipPartStatus
+						{
+							PartKey = p.PartKey,
+							DisplayName = p.DisplayName,
+							IsComponent = p.IsComponent,
+							Destroyed = p.Destroyed,
+							HP = p.HP,
+							RepairFloor = p.RepairFloor,
+							EstimatedMaxHP = p.EstimatedMaxHP,
+							FunctioningThreshold = p.FunctioningThreshold
+						}).ToList();
+
+						sh.MagazineStates = parsed.Magazines.Select(m => new ShipMagazineStatus
+						{
+							MagazineKey = m.MagazineKey,
+							MunitionKey = m.MunitionKey,
+							DisplayName = m.DisplayName,
+							InitialQty = m.InitialQty,
+							Expended = m.Expended
+						}).ToList();
+
+						syncedCount++;
+					}
+				}
+			}
+		}
+		payload.AlliedShipsSynced = syncedCount;
+
+		string col = payload.Outcome == "Victory" ? "#55ee88" : (payload.Outcome == "Defeat" ? "#ff6666" : "#ffcc44");
+		_historyLog.AppendText($"\n[color={col}][b]⚔ {payload.BattleTitle} — {payload.Outcome.ToUpper()}[/b][/color]\n");
+		_historyLog.AppendText($"- {payload.SummaryText}\n");
+		if (payload.AwardCredits + payload.AwardMinerals + payload.AwardGas + payload.AwardComponents + payload.AwardFuel > 0)
+		{
+			_historyLog.AppendText($"- Salvage awarded ({payload.TargetEntityName}): {payload.AwardCredits} Cr, M:{payload.AwardMinerals} G:{payload.AwardGas} C:{payload.AwardComponents} F:{payload.AwardFuel}.\n");
+		}
+		if (!string.IsNullOrWhiteSpace(payload.ConsumablesAwarded))
+		{
+			_historyLog.AppendText($"[color=#ffcc55]- Recovered Munitions: {payload.ConsumablesAwarded}[/color]\n");
+		}
+
+		RefreshUI();
+		NetworkManager.Instance?.BroadcastBattleResolved(_activeLedger, payload);
+	}
+
+	private static bool MatchesShipName(string ledgerShipName, string xmlShipName)
+	{
+		if (string.IsNullOrWhiteSpace(ledgerShipName) || string.IsNullOrWhiteSpace(xmlShipName))
+			return false;
+		if (ledgerShipName.Equals(xmlShipName, StringComparison.OrdinalIgnoreCase))
+			return true;
+		// Matches "Eternal Sunfire (381)" against XML Name "Eternal Sunfire"
+		return ledgerShipName.StartsWith(xmlShipName + " (", StringComparison.OrdinalIgnoreCase);
 	}
 
 	private void OnAdvanceCycle()
