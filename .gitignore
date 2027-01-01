@@ -8,8 +8,11 @@ obj/
 *.user
 *.translation
 export_presets.cfg
+apply.bat
+apply_patch.py
 
 # Local test saves (keep repo clean)
 *.sksave
 *.save
 CampaignState.json
+.patch_backups/ 

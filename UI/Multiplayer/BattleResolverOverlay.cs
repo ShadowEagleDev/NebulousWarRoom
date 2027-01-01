@@ -32,8 +32,8 @@ public partial class BattleResolverOverlay : ColorRect
 	private OptionButton _outcomeSelector;
 	private LineEdit _titleEdit;
 	private Godot.Label _saveStatusLbl;
-	private OptionButton _alliedTeamSelector;
 	private CheckBox _syncAlliedDamageCheck;
+	private VBoxContainer _playerRolesList;
 	private VBoxContainer _alliedSummaryList;
 	private VBoxContainer _enemySalvageList;
 	private RichTextLabel _rollBreakdownLog;
@@ -54,6 +54,7 @@ public partial class BattleResolverOverlay : ColorRect
 	private Button _bannerDismissBtn;
 
 	private SkirmishBattleAnalysis _analysis;
+	private readonly Dictionary<ParsedPlayerReport, string> _playerRoles = new Dictionary<ParsedPlayerReport, string>();
 	private readonly Dictionary<string, CheckBox> _enemySalvageChecks = new Dictionary<string, CheckBox>(StringComparer.OrdinalIgnoreCase);
 	private readonly Random _rng = new Random();
 
@@ -443,14 +444,10 @@ public partial class BattleResolverOverlay : ColorRect
 
 		HBoxContainer teamRow = new HBoxContainer();
 		teamRow.AddThemeConstantOverride("separation", 8);
-		teamRow.AddChild(new Godot.Label { Text = "Allied Side:" });
-		_alliedTeamSelector = new OptionButton { CustomMinimumSize = new Vector2(120, 0) };
-		_alliedTeamSelector.ItemSelected += (_) => RebuildSaveLists();
-		teamRow.AddChild(_alliedTeamSelector);
 
 		_syncAlliedDamageCheck = new CheckBox
 		{
-			Text = "Sync Allied Damage, Restores & Wrecks to Ledger",
+			Text = "Sync Campaign Ships' Damage, Restores & Wrecks (GUID-first)",
 			ButtonPressed = true
 		};
 		teamRow.AddChild(_syncAlliedDamageCheck);
@@ -466,6 +463,17 @@ public partial class BattleResolverOverlay : ColorRect
 		VBoxContainer leftContent = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
 		leftContent.AddThemeConstantOverride("separation", 8);
 		leftScroll.AddChild(leftContent);
+
+		Godot.Label rolesHdr = new Godot.Label { Text = "BATTLE PARTICIPANTS — ASSIGN ROLES (CAMPAIGN / NPC ALLY / ENEMY):" };
+		rolesHdr.AddThemeFontSizeOverride("font_size", 12);
+		rolesHdr.AddThemeColorOverride("font_color", new Color(0.68f, 0.85f, 1f));
+		leftContent.AddChild(rolesHdr);
+
+		_playerRolesList = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+		_playerRolesList.AddThemeConstantOverride("separation", 4);
+		leftContent.AddChild(_playerRolesList);
+
+		leftContent.AddChild(new HSeparator());
 
 		Godot.Label enemyHdr = new Godot.Label { Text = "ENEMY SHIPS — TOGGLE SALVAGEABLE WRECKS:" };
 		enemyHdr.AddThemeFontSizeOverride("font_size", 12);
@@ -644,13 +652,15 @@ public partial class BattleResolverOverlay : ColorRect
 
 	private void ClearSaveLists()
 	{
+		foreach (Node c in _playerRolesList.GetChildren()) c.QueueFree();
 		foreach (Node c in _enemySalvageList.GetChildren()) c.QueueFree();
 		foreach (Node c in _alliedSummaryList.GetChildren()) c.QueueFree();
+		_playerRoles.Clear();
 		_enemySalvageChecks.Clear();
-		_alliedTeamSelector.Clear();
 
+		_playerRolesList.AddChild(new Godot.Label { Text = "Load a .sksave to assign participant roles." });
 		_enemySalvageList.AddChild(new Godot.Label { Text = "Load a .sksave to inspect enemy wrecks." });
-		_alliedSummaryList.AddChild(new Godot.Label { Text = "Load a .sksave to inspect allied ship damage." });
+		_alliedSummaryList.AddChild(new Godot.Label { Text = "Load a .sksave to inspect campaign ship damage." });
 	}
 
 	private string GetSavedSkirmishDir()
@@ -695,28 +705,11 @@ public partial class BattleResolverOverlay : ColorRect
 			XDocument doc = XDocument.Load(globalPath);
 			List<ShipClassDef> classes = LedgerProvider?.Invoke()?.ShipClasses;
 
-			_analysis = NebulousSaveProcessor.AnalyzeSkirmishSave(doc, classes);
+			_analysis = NebulousSaveProcessor.AnalyzeSkirmishSave(doc, classes, LedgerProvider?.Invoke()?.Rules);
 			_saveStatusLbl.Text = $"Loaded: {Path.GetFileName(globalPath)} ({_analysis.AllShips.Count} ships)";
 			_rerollSalvageBtn.Disabled = false;
 
-			_alliedTeamSelector.Clear();
-			List<string> teams = _analysis.Players
-				.Select(p => p.Team)
-				.Where(t => !string.IsNullOrWhiteSpace(t))
-				.Distinct(StringComparer.OrdinalIgnoreCase)
-				.ToList();
-
-			if (teams.Count == 0) teams.Add("TeamA");
-
-			int preferredIdx = 0;
-			for (int i = 0; i < teams.Count; i++)
-			{
-				_alliedTeamSelector.AddItem(teams[i]);
-				if (_analysis.Players.Any(p => !p.IsBot && p.Team.Equals(teams[i], StringComparison.OrdinalIgnoreCase)))
-					preferredIdx = i;
-			}
-			_alliedTeamSelector.Select(preferredIdx);
-
+			AutoAssignPlayerRolesAndBuildUI();
 			RebuildSaveLists();
 			WarRoomUX.PlayNotifyFeedback();
 		}
@@ -727,10 +720,95 @@ public partial class BattleResolverOverlay : ColorRect
 		}
 	}
 
-	private string GetSelectedAlliedTeam()
+	private void AutoAssignPlayerRolesAndBuildUI()
 	{
-		if (_alliedTeamSelector.ItemCount == 0 || _alliedTeamSelector.Selected < 0) return "";
-		return _alliedTeamSelector.GetItemText(_alliedTeamSelector.Selected);
+		foreach (Node c in _playerRolesList.GetChildren()) c.QueueFree();
+		_playerRoles.Clear();
+		if (_analysis == null) return;
+
+		CampaignLedger ledger = LedgerProvider?.Invoke();
+		var ledgerGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		if (ledger != null)
+		{
+			foreach (Fleet fl in ledger.Fleets)
+			{
+				foreach (Ship sh in fl.Ships)
+				{
+					if (!string.IsNullOrWhiteSpace(sh.LastXmlShipKey))
+						ledgerGuids.Add(sh.LastXmlShipKey);
+				}
+			}
+		}
+
+		// Pass 1: Detect players whose ship GUIDs already exist in Campaign Ledger
+		var campaignTeams = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		var guidMatched = new HashSet<ParsedPlayerReport>();
+		foreach (ParsedPlayerReport p in _analysis.Players)
+		{
+			if (p.Ships.Any(s => !string.IsNullOrWhiteSpace(s.ShipKey) && ledgerGuids.Contains(s.ShipKey)))
+			{
+				guidMatched.Add(p);
+				if (!string.IsNullOrWhiteSpace(p.Team)) campaignTeams.Add(p.Team);
+			}
+		}
+
+		// Pass 2: Fallback if no GUIDs are linked yet (prefer human player team)
+		if (campaignTeams.Count == 0)
+		{
+			ParsedPlayerReport human = _analysis.Players.FirstOrDefault(p => !p.IsBot) ?? _analysis.Players.FirstOrDefault();
+			if (human != null && !string.IsNullOrWhiteSpace(human.Team))
+				campaignTeams.Add(human.Team);
+		}
+
+		foreach (ParsedPlayerReport p in _analysis.Players)
+		{
+			ParsedPlayerReport localPlayer = p;
+			string defaultRole;
+			if (guidMatched.Contains(localPlayer))
+				defaultRole = "Campaign";
+			else if (campaignTeams.Contains(localPlayer.Team ?? ""))
+				defaultRole = localPlayer.IsBot ? "NPC Ally" : "Campaign";
+			else
+				defaultRole = "Enemy";
+
+			_playerRoles[localPlayer] = defaultRole;
+
+			HBoxContainer row = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+			row.AddThemeConstantOverride("separation", 8);
+
+			string botTag = localPlayer.IsBot ? " [AI]" : "";
+			string matchTag = guidMatched.Contains(localPlayer) ? " [GUID]" : "";
+			Godot.Label lbl = new Godot.Label
+			{
+				Text = $"{localPlayer.Name}{botTag} — {localPlayer.FleetName} [{localPlayer.Team}, {localPlayer.Ships.Count} ships]{matchTag}",
+				SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				ClipText = true
+			};
+			lbl.AddThemeFontSizeOverride("font_size", 12);
+			row.AddChild(lbl);
+
+			OptionButton roleSel = new OptionButton { CustomMinimumSize = new Vector2(125, 0) };
+			roleSel.AddItem("Campaign");
+			roleSel.AddItem("NPC Ally");
+			roleSel.AddItem("Enemy");
+			roleSel.Select(defaultRole == "Campaign" ? 0 : (defaultRole == "NPC Ally" ? 1 : 2));
+			roleSel.ItemSelected += (idx) =>
+			{
+				_playerRoles[localPlayer] = roleSel.GetItemText((int)idx);
+				RebuildSaveLists();
+			};
+			row.AddChild(roleSel);
+			_playerRolesList.AddChild(row);
+		}
+	}
+
+	private List<ParsedShipState> GetShipsByRole(string role)
+	{
+		if (_analysis == null) return new List<ParsedShipState>();
+		return _analysis.Players
+			.Where(p => _playerRoles.TryGetValue(p, out string r) && r == role)
+			.SelectMany(p => p.Ships)
+			.ToList();
 	}
 
 	private void RebuildSaveLists()
@@ -740,14 +818,10 @@ public partial class BattleResolverOverlay : ColorRect
 		_enemySalvageChecks.Clear();
 
 		if (_analysis == null) return;
-		string alliedTeam = GetSelectedAlliedTeam();
 
-		List<ParsedShipState> allies = _analysis.AllShips
-			.Where(s => s.Team.Equals(alliedTeam, StringComparison.OrdinalIgnoreCase))
-			.ToList();
-		List<ParsedShipState> enemies = _analysis.AllShips
-			.Where(s => !s.Team.Equals(alliedTeam, StringComparison.OrdinalIgnoreCase))
-			.ToList();
+		List<ParsedShipState> allies = GetShipsByRole("Campaign");
+		List<ParsedShipState> npcAllies = GetShipsByRole("NPC Ally");
+		List<ParsedShipState> enemies = GetShipsByRole("Enemy");
 
 		if (enemies.Count == 0)
 		{
@@ -780,9 +854,20 @@ public partial class BattleResolverOverlay : ColorRect
 			}
 		}
 
+		if (npcAllies.Count > 0)
+		{
+			Godot.Label npcLbl = new Godot.Label
+			{
+				Text = $"({npcAllies.Count} NPC Ally ship(s) excluded from Campaign damage sync & enemy salvage)"
+			};
+			npcLbl.AddThemeFontSizeOverride("font_size", 11);
+			npcLbl.AddThemeColorOverride("font_color", new Color(0.62f, 0.72f, 0.82f));
+			_alliedSummaryList.AddChild(npcLbl);
+		}
+
 		if (allies.Count == 0)
 		{
-			_alliedSummaryList.AddChild(new Godot.Label { Text = "No allied ships found on selected team." });
+			_alliedSummaryList.AddChild(new Godot.Label { Text = "No participants assigned as 'Campaign' above." });
 		}
 		else
 		{
@@ -817,15 +902,9 @@ public partial class BattleResolverOverlay : ColorRect
 	{
 		if (_analysis == null) return;
 
-		string alliedTeam = GetSelectedAlliedTeam();
 		string outcome = _outcomeSelector.GetItemText(_outcomeSelector.Selected);
-
-		List<ParsedShipState> allies = _analysis.AllShips
-			.Where(s => s.Team.Equals(alliedTeam, StringComparison.OrdinalIgnoreCase))
-			.ToList();
-		List<ParsedShipState> enemies = _analysis.AllShips
-			.Where(s => !s.Team.Equals(alliedTeam, StringComparison.OrdinalIgnoreCase))
-			.ToList();
+		List<ParsedShipState> allies = GetShipsByRole("Campaign");
+		List<ParsedShipState> enemies = GetShipsByRole("Enemy");
 
 		var enabledKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		foreach (var kv in _enemySalvageChecks)
@@ -833,7 +912,9 @@ public partial class BattleResolverOverlay : ColorRect
 			if (kv.Value.ButtonPressed) enabledKeys.Add(kv.Key);
 		}
 
-		ScavengeRollResult roll = NebulousSaveProcessor.GenerateEnemyScavenge(enemies, enabledKeys, allies, outcome, _rng);
+		CampaignLedger activeLedger = LedgerProvider?.Invoke();
+		ScavengeRollResult roll = NebulousSaveProcessor.GenerateEnemyScavenge(
+			enemies, enabledKeys, allies, outcome, _rng, activeLedger?.Rules, activeLedger?.ShipClasses);
 
 		_awardCredits.Value = roll.Credits;
 		_awardMin.Value = roll.Minerals;
@@ -875,14 +956,7 @@ public partial class BattleResolverOverlay : ColorRect
 			targetName = _destMap[_awardDestSelector.Selected].name;
 		}
 
-		List<ParsedShipState> allies = new List<ParsedShipState>();
-		if (_analysis != null)
-		{
-			string alliedTeam = GetSelectedAlliedTeam();
-			allies = _analysis.AllShips
-				.Where(s => s.Team.Equals(alliedTeam, StringComparison.OrdinalIgnoreCase))
-				.ToList();
-		}
+		List<ParsedShipState> allies = _analysis != null ? GetShipsByRole("Campaign") : new List<ParsedShipState>();
 
 		int intactCount = allies.Count(s => !s.IsDestroyed && !s.HasAnyDamage);
 		int dmgCount = allies.Count(s => !s.IsDestroyed && s.HasAnyDamage);

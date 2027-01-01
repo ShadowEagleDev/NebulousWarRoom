@@ -42,6 +42,11 @@ public partial class NetworkManager : Node
 	public Action<string> OnBattleStarted;
 	public Action OnBattleAborted;
 	public Action<BattleResolutionPayload> OnBattleResolved;
+	public Action<long, EngineeringActionRequest> OnEngineeringRequestReceived;
+	public Action<bool, string> OnEngineeringFeedback;
+	public Action<long, BureauActionRequest> OnBureauRequestReceived;
+	public Action<bool, string, string> OnBureauFeedback;
+	public Action<BureauEventPayload> OnBureauEventReceived;
 
 	private CampaignLedger _lastBroadcastLedger;
 	private string _pendingCallsign = "";
@@ -803,5 +808,129 @@ public partial class NetworkManager : Node
 		BattleResolutionPayload payload = JsonSerializer.Deserialize<BattleResolutionPayload>(payloadJson);
 		if (payload != null)
 			OnBattleResolved?.Invoke(payload);
+	}
+
+	// --- ENGINEERING & REPAIR RPCS (2.4b) ---
+
+	public void RequestEngineeringAction(EngineeringActionRequest req)
+	{
+		if (req == null) return;
+		if (IsGameMaster)
+		{
+			OnEngineeringRequestReceived?.Invoke(0, req);
+			return;
+		}
+		if (IsClient)
+		{
+			string json = JsonSerializer.Serialize(req);
+			RpcId(1, MethodName.RpcRequestEngineeringAction, json);
+		}
+	}
+
+	public void SendEngineeringFeedback(long peerId, bool ok, string message)
+	{
+		if (peerId <= 0)
+		{
+			OnEngineeringFeedback?.Invoke(ok, message);
+			return;
+		}
+		if (IsHosting)
+		{
+			RpcId(peerId, MethodName.RpcEngineeringFeedback, ok, message);
+		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcRequestEngineeringAction(string reqJson)
+	{
+		if (!IsHosting) return;
+		long senderId = Multiplayer.GetRemoteSenderId();
+		EngineeringActionRequest req = JsonSerializer.Deserialize<EngineeringActionRequest>(reqJson);
+		if (req != null)
+			OnEngineeringRequestReceived?.Invoke(senderId, req);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcEngineeringFeedback(bool ok, string message)
+	{
+		if (!IsClient) return;
+		OnEngineeringFeedback?.Invoke(ok, message);
+	}
+
+	// --- BUREAUCRACY, DISPATCHES & GALACTIC NEWS RPCS (2.4c) ---
+
+	public void RequestBureauAction(BureauActionRequest req)
+	{
+		if (req == null) return;
+		if (IsGameMaster)
+		{
+			OnBureauRequestReceived?.Invoke(0, req);
+			return;
+		}
+		if (IsClient)
+		{
+			string json = JsonSerializer.Serialize(req);
+			RpcId(1, MethodName.RpcRequestBureauAction, json);
+		}
+	}
+
+	public void SendBureauFeedback(long peerId, bool ok, string message, string targetId = "")
+	{
+		if (peerId <= 0)
+		{
+			OnBureauFeedback?.Invoke(ok, message, targetId ?? "");
+			return;
+		}
+		if (IsHosting)
+		{
+			RpcId(peerId, MethodName.RpcBureauFeedback, ok, message, targetId ?? "");
+		}
+	}
+
+	public void BroadcastBureauEvent(BureauEventPayload ev, long excludePeerId = -1)
+	{
+		if (!IsGameMaster || ev == null) return;
+
+		if (excludePeerId != 0)
+			OnBureauEventReceived?.Invoke(ev);
+
+		if (IsHosting && ConnectedPlayers.Count > 0)
+		{
+			string evJson = JsonSerializer.Serialize(ev);
+			foreach (var kv in ConnectedPlayers.ToList())
+			{
+				if (kv.Key == excludePeerId) continue;
+				if (BureaucracyConfig.IsScopeVisibleTo(ev.AudienceScope, kv.Value, isGm: false, ev.AuthorCallsign))
+				{
+					RpcId(kv.Key, MethodName.RpcBureauEvent, evJson);
+				}
+			}
+		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcRequestBureauAction(string reqJson)
+	{
+		if (!IsHosting) return;
+		long senderId = Multiplayer.GetRemoteSenderId();
+		BureauActionRequest req = JsonSerializer.Deserialize<BureauActionRequest>(reqJson);
+		if (req != null)
+			OnBureauRequestReceived?.Invoke(senderId, req);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcBureauFeedback(bool ok, string message, string targetId)
+	{
+		if (!IsClient) return;
+		OnBureauFeedback?.Invoke(ok, message, targetId);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcBureauEvent(string evJson)
+	{
+		if (!IsClient) return;
+		BureauEventPayload ev = JsonSerializer.Deserialize<BureauEventPayload>(evJson);
+		if (ev != null)
+			OnBureauEventReceived?.Invoke(ev);
 	}
 }

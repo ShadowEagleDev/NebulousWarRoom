@@ -82,6 +82,7 @@ public class AmmoStateInfo
 	public string DisplayName { get; set; } = "";
 	public int InitialQty { get; set; }
 	public int Expended { get; set; }
+	public float TemplatePointCost { get; set; } = 0f;
 	public int Remaining => Math.Max(0, InitialQty - Expended);
 }
 
@@ -418,512 +419,554 @@ public static class NebulousSaveProcessor
 	// --- 2. POST-BATTLE .sksave ANALYZER (Damage, Losses, Ammo & Repair Estimates) ---
 
 	// Fallback MaxHP scan only for modular hulls or if WarRoomCatalog.json hasn't been generated yet
-    private static Dictionary<string, float> InferFallbackMaxHpFromSave(XDocument doc)
-    {
-        var maxHpByKey = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (XElement playerEl in doc.Descendants("PlayerInfo"))
-        {
-            var shipSockets = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
-            XElement shipsEl = playerEl.Element("Fleet")?.Element("Ships");
-            if (shipsEl != null)
-            {
-                foreach (XElement s in shipsEl.Elements("Ship"))
-                {
-                    string sKey = s.Element("Key")?.Value?.Trim();
-                    if (string.IsNullOrEmpty(sKey)) continue;
-                    var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (XElement sock in s.Element("SocketMap")?.Elements("HullSocket") ?? Enumerable.Empty<XElement>())
-                    {
-                        string sk = sock.Element("Key")?.Value?.Trim();
-                        string rawComp = sock.Element("ComponentName")?.Value?.Trim() ?? "";
-                        if (!string.IsNullOrEmpty(sk) && !string.IsNullOrEmpty(rawComp)) map[sk] = rawComp;
-                    }
-                    shipSockets[sKey] = map;
-                }
-            }
-
-            XElement fs = playerEl.Element("FleetState");
-            if (fs == null) continue;
-            foreach (XElement stShip in fs.Elements("Ship"))
-            {
-                string sKey = stShip.Element("Key")?.Value?.Trim();
-                if (string.IsNullOrEmpty(sKey) || !shipSockets.TryGetValue(sKey, out var map)) continue;
-
-                foreach (XElement part in stShip.Element("Value")?.Element("Damage")?.Element("Parts")?.Elements("SerializedPartDamage") ?? Enumerable.Empty<XElement>())
-                {
-                    string pk = part.Element("Key")?.Value?.Trim();
-                    if (string.IsNullOrEmpty(pk) || !map.TryGetValue(pk, out string rawComp)) continue;
-
-                    float peak = Math.Max(ParseFloat(part.Element("HP")?.Value), ParseFloat(part.Element("RepairFloor")?.Value));
-                    if (peak > 0f && (!maxHpByKey.TryGetValue(rawComp, out float cur) || peak > cur))
-                        maxHpByKey[rawComp] = peak;
-                }
-            }
-        }
-
-        return maxHpByKey;
-    }
-
-    public static SkirmishBattleAnalysis AnalyzeSkirmishSave(XDocument doc, List<ShipClassDef> availableClasses)
-    {
-        WarRoomCatalog.EnsureLoaded();
-
-        SkirmishBattleAnalysis analysis = new SkirmishBattleAnalysis();
-        if (doc?.Root == null) return analysis;
-
-        analysis.MapKey = CleanModPrefix(doc.Descendants("MapKey").FirstOrDefault()?.Value?.Trim() ?? "Unknown");
-        analysis.ElapsedTime = ParseFloat(doc.Descendants("ElapsedTime").FirstOrDefault()?.Value);
-
-        Dictionary<string, float> fallbackMaxHp = InferFallbackMaxHpFromSave(doc);
-
-        foreach (XElement playerEl in doc.Descendants("PlayerInfo"))
-        {
-            ParsedPlayerReport player = new ParsedPlayerReport
-            {
-                Name = playerEl.Element("Name")?.Value?.Trim() ?? "Unknown Player",
-                Team = playerEl.Element("Team")?.Value?.Trim() ?? "Unknown",
-                IsBot = string.Equals(playerEl.Element("Bot")?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase),
-                FleetName = playerEl.Element("Fleet")?.Element("Name")?.Value?.Trim() ?? "Unnamed Fleet",
-                FactionKey = CleanModPrefix(playerEl.Element("Fleet")?.Element("FactionKey")?.Value?.Trim() ?? "")
-            };
-
-            var stateByKey = new Dictionary<string, XElement>(StringComparer.OrdinalIgnoreCase);
-            XElement fleetStateEl = playerEl.Element("FleetState");
-            if (fleetStateEl != null)
-            {
-                foreach (XElement stShip in fleetStateEl.Elements("Ship"))
-                {
-                    string k = stShip.Element("Key")?.Value?.Trim();
-                    XElement val = stShip.Element("Value");
-                    if (!string.IsNullOrEmpty(k) && val != null)
-                        stateByKey[k] = val;
-                }
-            }
-
-            XElement fleetShipsEl = playerEl.Element("Fleet")?.Element("Ships");
-            if (fleetShipsEl != null)
-            {
-                foreach (XElement shipEl in fleetShipsEl.Elements("Ship"))
-                {
-                    string shipKey = shipEl.Element("Key")?.Value?.Trim() ?? "";
-                    string hullRawKey = shipEl.Element("HullType")?.Value?.Trim() ?? "Unknown";
-                    int.TryParse(shipEl.Element("Cost")?.Value, out int cost);
-
-                    CatalogHull hullDef = WarRoomCatalog.GetHull(hullRawKey);
-
-                    // Map socket key -> raw component SaveKey so catalog lookups work for all Stock + Workshop mods
-                    var socketRawLookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    bool hasHangarModule = false;
-                    int totalRestoreCap = 0;
-
-                    XElement socketMap = shipEl.Element("SocketMap");
-                    if (socketMap != null)
-                    {
-                        foreach (XElement sock in socketMap.Elements("HullSocket"))
-                        {
-                            string sk = sock.Element("Key")?.Value?.Trim();
-                            string rawComp = sock.Element("ComponentName")?.Value?.Trim() ?? "";
-                            if (string.IsNullOrEmpty(sk)) continue;
-
-                            socketRawLookup[sk] = rawComp;
-                            if (rawComp.Contains("Hangar", StringComparison.OrdinalIgnoreCase))
-                                hasHangarModule = true;
-
-                            // Exact DC Restore capacity from WarRoomCatalog (respecting dcCanRestore == true!)
-                            CatalogComponent compDef = WarRoomCatalog.GetComponent(rawComp);
-                            if (compDef != null && compDef.IsDCLocker && compDef.DcCanRestore)
-                            {
-                                totalRestoreCap += compDef.DcRestoreCapacity;
-                            }
-                        }
-                    }
-
-                    string mappedClass = MapHullToShipClass(
-                        hullDef != null && !string.IsNullOrWhiteSpace(hullDef.Classification) ? hullDef.Classification : hullRawKey,
-                        availableClasses,
-                        hasHangarModule || hullRawKey.Contains("Carrier", StringComparison.OrdinalIgnoreCase));
-
-                    ParsedShipState s = new ParsedShipState
-                    {
-                        ShipKey = shipKey,
-                        PlayerName = player.Name,
-                        Team = player.Team,
-                        IsBot = player.IsBot,
-                        FleetName = player.FleetName,
-                        Name = shipEl.Element("Name")?.Value?.Trim() ?? "Unnamed Ship",
-                        Number = shipEl.Element("Number")?.Value?.Trim() ?? "",
-                        HullSaveKey = hullRawKey,
-                        HullType = hullDef != null && !string.IsNullOrWhiteSpace(hullDef.ClassName) ? hullDef.ClassName : CleanModPrefix(hullRawKey),
-                        MappedClass = mappedClass,
-                        PointCost = cost > 0 ? cost : (hullDef?.PointCost ?? 0),
-                        MaxStructureHP = hullDef?.StructureHP ?? 0f,
-                        TotalSocketComponents = socketRawLookup.Count,
-                        TotalRestoreCapacity = totalRestoreCap
-                    };
-
-                    if (stateByKey.TryGetValue(shipKey, out XElement valEl))
-                    {
-                        ParseShipRuntimeState(s, valEl, hullDef, socketRawLookup, fallbackMaxHp);
-                    }
-
-                    EstimateRepairAndResupplyCosts(s);
-                    player.Ships.Add(s);
-                }
-            }
-
-            analysis.Players.Add(player);
-        }
-
-        return analysis;
-    }
-
-    private static void ParseShipRuntimeState(
-        ParsedShipState ship,
-        XElement valEl,
-        CatalogHull hullDef,
-        Dictionary<string, string> socketRawLookup,
-        Dictionary<string, float> fallbackMaxHp)
-    {
-        // 1. GameState (NotEliminated / Destroyed / Retired / Evacuated + Lifeboats + DC RestoreParts)
-        XElement gs = valEl.Element("GameState");
-        if (gs != null)
-        {
-            ship.EliminatedRaw = gs.Element("Eliminated")?.Value?.Trim() ?? "NotEliminated";
-            ship.LaunchedLifeboats = string.Equals(gs.Element("LaunchedLifeboats")?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
-            ship.ActiveSelf = !string.Equals(gs.Element("ActiveSelf")?.Value?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
-
-            ship.IsRetired = string.Equals(ship.EliminatedRaw, "Retired", StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(ship.EliminatedRaw, "Withdrawn", StringComparison.OrdinalIgnoreCase);
-
-            ship.IsEvacuated = string.Equals(ship.EliminatedRaw, "Evacuated", StringComparison.OrdinalIgnoreCase) ||
-                               ship.LaunchedLifeboats;
-
-            bool notElim = string.Equals(ship.EliminatedRaw, "NotEliminated", StringComparison.OrdinalIgnoreCase);
-            ship.IsDestroyed = (!notElim && !ship.IsRetired) || ship.IsEvacuated || !ship.ActiveSelf;
-
-            XElement restoreParts = gs.Element("DCState")?.Element("RestoreParts");
-            if (restoreParts != null)
-            {
-                foreach (XElement rk in restoreParts.Elements("string"))
-                {
-                    if (!string.IsNullOrWhiteSpace(rk.Value))
-                        ship.QueuedRestoreKeys.Add(rk.Value.Trim());
-                }
-            }
-        }
-
-        // 2. Hull & Component Damage (using exact WarRoomCatalog MaxHP & FunctioningThreshold)
-        XElement dmgEl = valEl.Element("Damage");
-        if (dmgEl != null)
-        {
-            ship.StructureHP = ParseFloat(dmgEl.Element("StructureHP")?.Value);
-
-            XElement partsEl = dmgEl.Element("Parts");
-            if (partsEl != null)
-            {
-                int modularFallbackIdx = 0;
-                foreach (XElement part in partsEl.Elements("SerializedPartDamage"))
-                {
-                    ship.TotalParts++;
-                    string pKey = part.Element("Key")?.Value?.Trim() ?? "";
-                    bool destroyedFlag = string.Equals(part.Element("Destroyed")?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
-                    float hp = ParseFloat(part.Element("HP")?.Value);
-                    float repairFloor = ParseFloat(part.Element("RepairFloor")?.Value);
-                    float minHp = ParseFloat(part.Element("MinHP")?.Value);
-
-                    bool isComp = socketRawLookup.TryGetValue(pKey, out string rawCompKey);
-                    string displayName;
-                    float knownMax = 0f;
-                    float funcThresh = 0f;
-
-                    if (isComp)
-                    {
-                        CatalogComponent compDef = WarRoomCatalog.GetComponent(rawCompKey);
-                        if (compDef != null)
-                        {
-                            displayName = !string.IsNullOrWhiteSpace(compDef.Name) ? compDef.Name : CleanModPrefix(rawCompKey);
-                            knownMax = compDef.MaxHP;
-                            funcThresh = compDef.FunctioningThreshold;
-                        }
-                        else
-                        {
-                            displayName = CleanModPrefix(rawCompKey);
-                            fallbackMaxHp.TryGetValue(rawCompKey, out knownMax);
-                        }
-                    }
-                    else
-                    {
-                        CatalogInternalPart intPart = (hullDef != null && !hullDef.IsModular)
-                            ? WarRoomCatalog.GetInternalPart(hullDef.SaveKey, pKey)
-                            : null;
-
-                        if (intPart != null)
-                        {
-                            displayName = !string.IsNullOrWhiteSpace(intPart.Name) ? intPart.Name : $"Internal Part ({pKey})";
-                            knownMax = intPart.MaxHP;
-                            funcThresh = intPart.FunctioningThreshold;
-                        }
-                        else
-                        {
-                            modularFallbackIdx++;
-                            displayName = $"Hull Compartment #{modularFallbackIdx}";
-                        }
-                    }
-
-                    // Zero-HP edge case on destroyed ships (Destroyed=false, HP=0) counts as destroyed
-                    bool effectivelyDestroyed = destroyedFlag || hp <= 0.01f;
-                    if (isComp && effectivelyDestroyed)
-                        ship.DestroyedSocketComponents++;
-
-                    bool belowKnownMax = knownMax > 0f && hp < knownMax - 0.5f;
-                    bool floorMismatch = Math.Abs(hp - repairFloor) > 0.05f || Math.Abs(minHp - repairFloor) > 0.05f;
-                    bool zeroedFloor = repairFloor <= 0.01f && hp > 0.01f;
-                    bool queuedForRestore = ship.QueuedRestoreKeys.Contains(pKey);
-
-                    // When catalog MaxHP is known, trust actual missing HP; only use floor heuristics on unknown/modular parts
-                    bool isDamaged = knownMax > 0f
-                        ? (effectivelyDestroyed || belowKnownMax || queuedForRestore)
-                        : (effectivelyDestroyed || floorMismatch || zeroedFloor || queuedForRestore);
-
-                    if (isDamaged)
-                    {
-                        ship.DamagedParts.Add(new DamagedPartInfo
-                        {
-                            PartKey = pKey,
-                            DisplayName = displayName,
-                            IsComponent = isComp,
-                            Destroyed = effectivelyDestroyed,
-                            HP = hp,
-                            RepairFloor = repairFloor,
-                            MinHP = minHp,
-                            EstimatedMaxHP = knownMax > 0f ? knownMax : Math.Max(hp, repairFloor),
-                            FunctioningThreshold = funcThresh
-                        });
-                    }
-                }
-            }
-        }
-
-        // Annihilated vs. Salvageable Wreck
-        if (ship.IsDestroyed)
-        {
-            float compDestroyedRatio = ship.TotalSocketComponents > 0
-                ? (float)ship.DestroyedSocketComponents / ship.TotalSocketComponents
-                : 1f;
-
-            ship.IsAnnihilated = ship.StructureHP <= 0.5f && !ship.IsEvacuated && compDestroyedRatio >= 0.85f;
-            ship.IsSalvageableByDefault = !ship.IsAnnihilated;
-        }
-        else
-        {
-            ship.IsAnnihilated = false;
-            ship.IsSalvageableByDefault = false;
-        }
-
-        // 3. Crew Casualties
-        XElement crewEl = valEl.Element("CrewState")?.Element("Assignments");
-        if (crewEl != null)
-        {
-            foreach (XElement assign in crewEl.Elements("Assignment"))
-            {
-                int.TryParse(assign.Element("Remove")?.Value, out int removed);
-                if (removed > 0) ship.CrewLost += removed;
-            }
-        }
-
-        // 4. Components: Magazines, DC Lockers & Craft Hangars
-        XElement compsEl = valEl.Element("Components");
-        if (compsEl != null)
-        {
-            foreach (XElement comp in compsEl.Elements("Component"))
-            {
-                XElement elements = comp.Element("Elements");
-                if (elements == null) continue;
-
-                foreach (XElement se in elements.Elements("StateElement"))
-                {
-                    string poly = se.Attribute("PolyType")?.Value ?? "";
-
-                    if (string.Equals(poly, "CraftHangarState", StringComparison.OrdinalIgnoreCase))
-                    {
-                        ship.HangarBlockCount++;
-                    }
-                    else if (string.Equals(poly, "DCLockerState", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int.TryParse(se.Element("RestoresConsumed")?.Value, out int used);
-                        ship.DcRestoresUsed += Math.Max(0, used);
-                    }
-                    else if (string.Equals(poly, "SavedComponentMagazineState", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var expendedMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                        XElement statesEl = se.Element("States");
-                        if (statesEl != null)
-                        {
-                            foreach (XElement st in statesEl.Elements("State"))
-                            {
-                                string mk = st.Element("MagazineKey")?.Value?.Trim();
-                                int.TryParse(st.Element("Expended")?.Value, out int exp);
-                                if (!string.IsNullOrEmpty(mk)) expendedMap[mk] = exp;
-                            }
-                        }
-
-                        XElement magsEl = se.Element("Mags");
-                        if (magsEl != null)
-                        {
-                            foreach (XElement mag in magsEl.Elements("Mag"))
-                            {
-                                string mk = mag.Element("MagazineKey")?.Value?.Trim() ?? "";
-                                string munKey = mag.Element("MunitionKey")?.Value?.Trim() ?? "";
-                                int.TryParse(mag.Element("Quantity")?.Value, out int qty);
-                                expendedMap.TryGetValue(mk, out int exp);
-
-                                CatalogMunition munDef = WarRoomCatalog.GetMunition(munKey);
-                                string munName = munDef != null && !string.IsNullOrWhiteSpace(munDef.Name)
-                                    ? munDef.Name
-                                    : CleanModPrefix(munKey);
-
-                                ship.Magazines.Add(new AmmoStateInfo
-                                {
-                                    MagazineKey = mk,
-                                    MunitionKey = munKey,
-                                    DisplayName = munName,
-                                    InitialQty = qty,
-                                    Expended = Math.Max(0, exp)
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        ship.ConsumedFuel = ParseFloat(valEl.Element("Resources")?.Element("ConsumedFuel")?.Value);
-    }
-
-    private static void EstimateRepairAndResupplyCosts(ParsedShipState s)
-    {
-        if (s.IsDestroyed)
-        {
-            s.EstimatedRepairComponents = 0;
-            s.EstimatedRepairCredits = 0;
-            s.EstimatedResupplyComponents = 0;
-            s.EstimatedResupplyCredits = 0;
-            return;
-        }
-
-        float sizeScale = Math.Max(0.5f, s.PointCost / 500f);
-        int destParts = s.DestroyedPartCount;
-        int dmgParts = s.DamagedParts.Count - destParts;
-
-        double rawComp = (destParts * 4.0 + dmgParts * 1.5 + s.DcRestoresUsed * 1.0) * Math.Min(2.5f, sizeScale);
-        double rawCred = (destParts * 120.0 + dmgParts * 45.0 + s.CrewLost * 15.0) * sizeScale;
-
-        s.EstimatedRepairComponents = s.HasAnyDamage ? Math.Max(1, (int)Math.Ceiling(rawComp)) : 0;
-        s.EstimatedRepairCredits = s.HasAnyDamage ? Math.Max(25, (int)(Math.Ceiling(rawCred / 25.0) * 25.0)) : 0;
-
-        // Use exact catalog munition pricing (pointCost / pointDivision) when available
-        double spentPoints = 0;
-        foreach (AmmoStateInfo mag in s.Magazines)
-        {
-            if (mag.Expended <= 0) continue;
-
-            CatalogMunition munDef = WarRoomCatalog.GetMunition(mag.MunitionKey);
-            if (munDef != null && munDef.PointCost > 0)
-            {
-                spentPoints += mag.Expended * munDef.PointsPerRound;
-            }
-            else
-            {
-                bool isMissileOrBomb =
-                    mag.MunitionKey.Contains("$MODMIS$", StringComparison.OrdinalIgnoreCase) ||
-                    mag.DisplayName.Contains("Missile", StringComparison.OrdinalIgnoreCase) ||
-                    mag.DisplayName.Contains("Bomb", StringComparison.OrdinalIgnoreCase) ||
-                    mag.DisplayName.Contains("Rocket", StringComparison.OrdinalIgnoreCase) ||
-                    mag.DisplayName.Contains("Torpedo", StringComparison.OrdinalIgnoreCase) ||
-                    mag.DisplayName.Contains("Decoy", StringComparison.OrdinalIgnoreCase);
-
-                if (isMissileOrBomb) spentPoints += mag.Expended * 2.0;
-                else if (mag.InitialQty >= 1000) spentPoints += mag.Expended / 250.0;
-                else spentPoints += mag.Expended / 25.0;
-            }
-        }
-
-        s.EstimatedResupplyComponents = spentPoints > 0 ? Math.Max(1, (int)Math.Ceiling(spentPoints * 0.35)) : 0;
-        s.EstimatedResupplyCredits = spentPoints > 0 ? Math.Max(25, (int)(Math.Ceiling(spentPoints * 15.0 / 25.0) * 25.0)) : 0;
-    }
-
-    // --- 3. XML REPAIR & RESUPPLY PATCHER (Debuff-Safe + Exact StructureHP Clamp) ---
-
-    public static string PatchShipInSave(
-        XDocument doc,
-        string shipKey,
-        bool repairHullAndParts,
-        bool resupplyAmmo,
-        bool fullResetToFleet)
-    {
-        if (doc?.Root == null || string.IsNullOrEmpty(shipKey)) return "Invalid save or ship key.";
-
-        XElement stateShip = doc.Descendants("FleetState")
-            .SelectMany(fs => fs.Elements("Ship"))
-            .FirstOrDefault(s => string.Equals(s.Element("Key")?.Value?.Trim(), shipKey, StringComparison.OrdinalIgnoreCase));
-
-        if (stateShip == null)
-            return "Ship entry was not found in <FleetState> (already clean or factory-fresh).";
-
-        if (fullResetToFleet)
-        {
-            stateShip.Remove();
-            return "Removed ship from <FleetState> (will spawn factory-fresh from .fleet).";
-        }
-
-        XElement valEl = stateShip.Element("Value");
-        if (valEl == null) return "Ship <Value> block missing.";
-
-        // Resolve HullType from matching <Fleet>/<Ships>/<Ship> so we can restore exact StructureHP
-        string hullKey = doc.Descendants("Fleet")
-            .SelectMany(f => f.Element("Ships")?.Elements("Ship") ?? Enumerable.Empty<XElement>())
-            .FirstOrDefault(s => string.Equals(s.Element("Key")?.Value?.Trim(), shipKey, StringComparison.OrdinalIgnoreCase))
-            ?.Element("HullType")?.Value?.Trim() ?? "";
-        CatalogHull hullDef = WarRoomCatalog.GetHull(hullKey);
-
-        List<string> actions = new List<string>();
-
-        if (repairHullAndParts)
-        {
-            XElement dmgEl = valEl.Element("Damage");
-            if (dmgEl != null)
-            {
-                dmgEl.Element("Parts")?.RemoveNodes();
-                dmgEl.Element("Armor")?.RemoveNodes();
-                if (hullDef != null && hullDef.StructureHP > 0f && dmgEl.Element("StructureHP") != null)
-                    dmgEl.Element("StructureHP").Value = hullDef.StructureHP.ToString(CultureInfo.InvariantCulture);
-            }
-
-            XElement gs = valEl.Element("GameState");
-            if (gs != null)
-            {
-                if (gs.Element("Eliminated") != null) gs.Element("Eliminated").Value = "NotEliminated";
-                if (gs.Element("ActiveSelf") != null) gs.Element("ActiveSelf").Value = "true";
-                if (gs.Element("LaunchedLifeboats") != null) gs.Element("LaunchedLifeboats").Value = "false";
-                if (gs.Element("LifeboatsDisabled") != null) gs.Element("LifeboatsDisabled").Value = "false";
-                gs.Element("DCState")?.Element("RestoreParts")?.RemoveNodes();
-                gs.Element("DCState")?.Element("PriorityParts")?.RemoveNodes();
-            }
-
-            XElement crewAssigns = valEl.Element("CrewState")?.Element("Assignments");
-            if (crewAssigns != null)
-            {
-                foreach (XElement rem in crewAssigns.Descendants("Remove"))
-                    rem.Value = "0";
-            }
-
-            foreach (XElement dc in valEl.Descendants("StateElement")
-                .Where(se => string.Equals(se.Attribute("PolyType")?.Value, "DCLockerState", StringComparison.OrdinalIgnoreCase)))
-            {
-                XElement rc = dc.Element("RestoresConsumed");
-                if (rc != null) rc.Value = "0";
-            }
+	private static Dictionary<string, float> InferFallbackMaxHpFromSave(XDocument doc)
+	{
+		var maxHpByKey = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+
+		foreach (XElement playerEl in doc.Descendants("PlayerInfo"))
+		{
+			var shipSockets = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+			XElement shipsEl = playerEl.Element("Fleet")?.Element("Ships");
+			if (shipsEl != null)
+			{
+				foreach (XElement s in shipsEl.Elements("Ship"))
+				{
+					string sKey = s.Element("Key")?.Value?.Trim();
+					if (string.IsNullOrEmpty(sKey)) continue;
+					var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+					foreach (XElement sock in s.Element("SocketMap")?.Elements("HullSocket") ?? Enumerable.Empty<XElement>())
+					{
+						string sk = sock.Element("Key")?.Value?.Trim();
+						string rawComp = sock.Element("ComponentName")?.Value?.Trim() ?? "";
+						if (!string.IsNullOrEmpty(sk) && !string.IsNullOrEmpty(rawComp)) map[sk] = rawComp;
+					}
+					shipSockets[sKey] = map;
+				}
+			}
+
+			XElement fs = playerEl.Element("FleetState");
+			if (fs == null) continue;
+			foreach (XElement stShip in fs.Elements("Ship"))
+			{
+				string sKey = stShip.Element("Key")?.Value?.Trim();
+				if (string.IsNullOrEmpty(sKey) || !shipSockets.TryGetValue(sKey, out var map)) continue;
+
+				foreach (XElement part in stShip.Element("Value")?.Element("Damage")?.Element("Parts")?.Elements("SerializedPartDamage") ?? Enumerable.Empty<XElement>())
+				{
+					string pk = part.Element("Key")?.Value?.Trim();
+					if (string.IsNullOrEmpty(pk) || !map.TryGetValue(pk, out string rawComp)) continue;
+
+					float peak = Math.Max(ParseFloat(part.Element("HP")?.Value), ParseFloat(part.Element("RepairFloor")?.Value));
+					if (peak > 0f && (!maxHpByKey.TryGetValue(rawComp, out float cur) || peak > cur))
+						maxHpByKey[rawComp] = peak;
+				}
+			}
+		}
+
+		return maxHpByKey;
+	}
+
+	public static SkirmishBattleAnalysis AnalyzeSkirmishSave(
+			XDocument doc,
+			List<ShipClassDef> availableClasses,
+			CampaignRules rules = null)
+	{
+		WarRoomCatalog.EnsureLoaded();
+		rules ??= new CampaignRules();
+
+		SkirmishBattleAnalysis analysis = new SkirmishBattleAnalysis();
+		if (doc?.Root == null) return analysis;
+
+		analysis.MapKey = CleanModPrefix(doc.Descendants("MapKey").FirstOrDefault()?.Value?.Trim() ?? "Unknown");
+		analysis.ElapsedTime = ParseFloat(doc.Descendants("ElapsedTime").FirstOrDefault()?.Value);
+
+		Dictionary<string, float> fallbackMaxHp = InferFallbackMaxHpFromSave(doc);
+
+		foreach (XElement playerEl in doc.Descendants("PlayerInfo"))
+		{
+			ParsedPlayerReport player = new ParsedPlayerReport
+			{
+				Name = playerEl.Element("Name")?.Value?.Trim() ?? "Unknown Player",
+				Team = playerEl.Element("Team")?.Value?.Trim() ?? "Unknown",
+				IsBot = string.Equals(playerEl.Element("Bot")?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase),
+				FleetName = playerEl.Element("Fleet")?.Element("Name")?.Value?.Trim() ?? "Unnamed Fleet",
+				FactionKey = CleanModPrefix(playerEl.Element("Fleet")?.Element("FactionKey")?.Value?.Trim() ?? "")
+			};
+
+			var stateByKey = new Dictionary<string, XElement>(StringComparer.OrdinalIgnoreCase);
+			XElement fleetStateEl = playerEl.Element("FleetState");
+			if (fleetStateEl != null)
+			{
+				foreach (XElement stShip in fleetStateEl.Elements("Ship"))
+				{
+					string k = stShip.Element("Key")?.Value?.Trim();
+					XElement val = stShip.Element("Value");
+					if (!string.IsNullOrEmpty(k) && val != null)
+						stateByKey[k] = val;
+				}
+			}
+
+			var missileCosts = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+			XElement missileTypesEl = playerEl.Element("Fleet")?.Element("MissileTypes");
+			if (missileTypesEl != null)
+			{
+				foreach (XElement mt in missileTypesEl.Elements("MissileTemplate"))
+				{
+					string saveKey = mt.Element("SaveKey")?.Value?.Trim() ?? "";
+					float mCost = ParseFloat(mt.Element("Cost")?.Value);
+					if (!string.IsNullOrEmpty(saveKey) && mCost > 0f)
+						missileCosts[saveKey] = mCost;
+				}
+			}
+
+			XElement fleetShipsEl = playerEl.Element("Fleet")?.Element("Ships");
+			if (fleetShipsEl != null)
+			{
+				foreach (XElement shipEl in fleetShipsEl.Elements("Ship"))
+				{
+					string shipKey = shipEl.Element("Key")?.Value?.Trim() ?? "";
+					string hullRawKey = shipEl.Element("HullType")?.Value?.Trim() ?? "Unknown";
+					int.TryParse(shipEl.Element("Cost")?.Value, out int cost);
+
+					CatalogHull hullDef = WarRoomCatalog.GetHull(hullRawKey);
+
+					// Map socket key -> raw component SaveKey so catalog lookups work for all Stock + Workshop mods
+					var socketRawLookup = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+					bool hasHangarModule = false;
+					int totalRestoreCap = 0;
+
+					XElement socketMap = shipEl.Element("SocketMap");
+					if (socketMap != null)
+					{
+						foreach (XElement sock in socketMap.Elements("HullSocket"))
+						{
+							string sk = sock.Element("Key")?.Value?.Trim();
+							string rawComp = sock.Element("ComponentName")?.Value?.Trim() ?? "";
+							if (string.IsNullOrEmpty(sk)) continue;
+
+							socketRawLookup[sk] = rawComp;
+							if (rawComp.Contains("Hangar", StringComparison.OrdinalIgnoreCase))
+								hasHangarModule = true;
+
+							// Exact DC Restore capacity from WarRoomCatalog (respecting dcCanRestore == true!)
+							CatalogComponent compDef = WarRoomCatalog.GetComponent(rawComp);
+							if (compDef != null && compDef.IsDCLocker && compDef.DcCanRestore)
+							{
+								totalRestoreCap += compDef.DcRestoreCapacity;
+							}
+						}
+					}
+
+					string mappedClass = MapHullToShipClass(
+						hullDef != null && !string.IsNullOrWhiteSpace(hullDef.Classification) ? hullDef.Classification : hullRawKey,
+						availableClasses,
+						hasHangarModule || hullRawKey.Contains("Carrier", StringComparison.OrdinalIgnoreCase));
+
+					ParsedShipState s = new ParsedShipState
+					{
+						ShipKey = shipKey,
+						PlayerName = player.Name,
+						Team = player.Team,
+						IsBot = player.IsBot,
+						FleetName = player.FleetName,
+						Name = shipEl.Element("Name")?.Value?.Trim() ?? "Unnamed Ship",
+						Number = shipEl.Element("Number")?.Value?.Trim() ?? "",
+						HullSaveKey = hullRawKey,
+						HullType = hullDef != null && !string.IsNullOrWhiteSpace(hullDef.ClassName) ? hullDef.ClassName : CleanModPrefix(hullRawKey),
+						MappedClass = mappedClass,
+						PointCost = cost > 0 ? cost : (hullDef?.PointCost ?? 0),
+						MaxStructureHP = hullDef?.StructureHP ?? 0f,
+						TotalSocketComponents = socketRawLookup.Count,
+						TotalRestoreCapacity = totalRestoreCap
+					};
+
+					if (stateByKey.TryGetValue(shipKey, out XElement valEl))
+					{
+						ParseShipRuntimeState(s, valEl, hullDef, socketRawLookup, fallbackMaxHp, rules);
+						if (missileCosts.Count > 0)
+						{
+							foreach (AmmoStateInfo mag in s.Magazines)
+							{
+								if (missileCosts.TryGetValue(mag.MunitionKey, out float mCost))
+									mag.TemplatePointCost = mCost;
+							}
+						}
+					}
+
+					EstimateRepairAndResupplyCosts(s, rules);
+					player.Ships.Add(s);
+				}
+			}
+
+			analysis.Players.Add(player);
+		}
+
+		return analysis;
+	}
+
+	private static void ParseShipRuntimeState(
+			ParsedShipState ship,
+			XElement valEl,
+			CatalogHull hullDef,
+			Dictionary<string, string> socketRawLookup,
+			Dictionary<string, float> fallbackMaxHp,
+			CampaignRules rules)
+	{
+		// 1. GameState (NotEliminated / Destroyed / Retired / Evacuated + Lifeboats + DC RestoreParts)
+		XElement gs = valEl.Element("GameState");
+		if (gs != null)
+		{
+			ship.EliminatedRaw = gs.Element("Eliminated")?.Value?.Trim() ?? "NotEliminated";
+			ship.LaunchedLifeboats = string.Equals(gs.Element("LaunchedLifeboats")?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+			ship.ActiveSelf = !string.Equals(gs.Element("ActiveSelf")?.Value?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
+
+			ship.IsRetired = string.Equals(ship.EliminatedRaw, "Retired", StringComparison.OrdinalIgnoreCase) ||
+							 string.Equals(ship.EliminatedRaw, "Withdrawn", StringComparison.OrdinalIgnoreCase);
+
+			ship.IsEvacuated = string.Equals(ship.EliminatedRaw, "Evacuated", StringComparison.OrdinalIgnoreCase) ||
+							   ship.LaunchedLifeboats;
+
+			bool notElim = string.Equals(ship.EliminatedRaw, "NotEliminated", StringComparison.OrdinalIgnoreCase);
+			ship.IsDestroyed = (!notElim && !ship.IsRetired) || ship.IsEvacuated || !ship.ActiveSelf;
+
+			XElement restoreParts = gs.Element("DCState")?.Element("RestoreParts");
+			if (restoreParts != null)
+			{
+				foreach (XElement rk in restoreParts.Elements("string"))
+				{
+					if (!string.IsNullOrWhiteSpace(rk.Value))
+						ship.QueuedRestoreKeys.Add(rk.Value.Trim());
+				}
+			}
+		}
+
+		// 2. Hull & Component Damage (using exact WarRoomCatalog MaxHP & FunctioningThreshold)
+		XElement dmgEl = valEl.Element("Damage");
+		if (dmgEl != null)
+		{
+			ship.StructureHP = ParseFloat(dmgEl.Element("StructureHP")?.Value);
+
+			XElement partsEl = dmgEl.Element("Parts");
+			if (partsEl != null)
+			{
+				int modularFallbackIdx = 0;
+				foreach (XElement part in partsEl.Elements("SerializedPartDamage"))
+				{
+					ship.TotalParts++;
+					string pKey = part.Element("Key")?.Value?.Trim() ?? "";
+					bool destroyedFlag = string.Equals(part.Element("Destroyed")?.Value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+					float hp = ParseFloat(part.Element("HP")?.Value);
+					float repairFloor = ParseFloat(part.Element("RepairFloor")?.Value);
+					float minHp = ParseFloat(part.Element("MinHP")?.Value);
+
+					bool isComp = socketRawLookup.TryGetValue(pKey, out string rawCompKey);
+					string displayName;
+					float knownMax = 0f;
+					float funcThresh = 0f;
+
+					if (isComp)
+					{
+						CatalogComponent compDef = WarRoomCatalog.GetComponent(rawCompKey);
+						if (compDef != null)
+						{
+							displayName = !string.IsNullOrWhiteSpace(compDef.Name) ? compDef.Name : CleanModPrefix(rawCompKey);
+							knownMax = compDef.MaxHP;
+							funcThresh = compDef.FunctioningThreshold;
+						}
+						else
+						{
+							displayName = CleanModPrefix(rawCompKey);
+							fallbackMaxHp.TryGetValue(rawCompKey, out knownMax);
+						}
+					}
+					else
+					{
+						CatalogInternalPart intPart = (hullDef != null && !hullDef.IsModular)
+							? WarRoomCatalog.GetInternalPart(hullDef.SaveKey, pKey)
+							: null;
+
+						if (intPart != null)
+						{
+							displayName = !string.IsNullOrWhiteSpace(intPart.Name) ? intPart.Name : $"Internal Part ({pKey})";
+							knownMax = intPart.MaxHP;
+							funcThresh = intPart.FunctioningThreshold;
+						}
+						else
+						{
+							modularFallbackIdx++;
+							displayName = $"Hull Compartment #{modularFallbackIdx}";
+						}
+					}
+
+					// Zero-HP edge case on destroyed ships (Destroyed=false, HP=0) counts as destroyed
+					bool effectivelyDestroyed = destroyedFlag || hp <= 0.01f;
+					if (isComp && effectivelyDestroyed)
+						ship.DestroyedSocketComponents++;
+
+					bool belowKnownMax = knownMax > 0f && hp < knownMax - 0.5f;
+					bool floorMismatch = Math.Abs(hp - repairFloor) > 0.05f || Math.Abs(minHp - repairFloor) > 0.05f;
+					bool zeroedFloor = repairFloor <= 0.01f && hp > 0.01f;
+					bool queuedForRestore = ship.QueuedRestoreKeys.Contains(pKey);
+
+					// When catalog MaxHP is known, trust actual missing HP; only use floor heuristics on unknown/modular parts
+					bool isDamaged = knownMax > 0f
+						? (effectivelyDestroyed || belowKnownMax || queuedForRestore)
+						: (effectivelyDestroyed || floorMismatch || zeroedFloor || queuedForRestore);
+
+					if (isDamaged)
+					{
+						ship.DamagedParts.Add(new DamagedPartInfo
+						{
+							PartKey = pKey,
+							DisplayName = displayName,
+							IsComponent = isComp,
+							Destroyed = effectivelyDestroyed,
+							HP = hp,
+							RepairFloor = repairFloor,
+							MinHP = minHp,
+							EstimatedMaxHP = knownMax > 0f ? knownMax : Math.Max(hp, repairFloor),
+							FunctioningThreshold = funcThresh
+						});
+					}
+				}
+			}
+		}
+
+		// Annihilated vs. Salvageable Wreck
+		if (ship.IsDestroyed)
+		{
+			float compDestroyedRatio = ship.TotalSocketComponents > 0
+				? (float)ship.DestroyedSocketComponents / ship.TotalSocketComponents
+				: 1f;
+
+			ship.IsAnnihilated = ship.StructureHP <= 0.5f && !ship.IsEvacuated && compDestroyedRatio >= rules.AnnihilatedModuleRatio;
+			ship.IsSalvageableByDefault = !ship.IsAnnihilated;
+		}
+		else
+		{
+			ship.IsAnnihilated = false;
+			ship.IsSalvageableByDefault = false;
+		}
+
+		// 3. Crew Casualties
+		XElement crewEl = valEl.Element("CrewState")?.Element("Assignments");
+		if (crewEl != null)
+		{
+			foreach (XElement assign in crewEl.Elements("Assignment"))
+			{
+				int.TryParse(assign.Element("Remove")?.Value, out int removed);
+				if (removed > 0) ship.CrewLost += removed;
+			}
+		}
+
+		// 4. Components: Magazines, DC Lockers & Craft Hangars
+		XElement compsEl = valEl.Element("Components");
+		if (compsEl != null)
+		{
+			foreach (XElement comp in compsEl.Elements("Component"))
+			{
+				XElement elements = comp.Element("Elements");
+				if (elements == null) continue;
+
+				foreach (XElement se in elements.Elements("StateElement"))
+				{
+					string poly = se.Attribute("PolyType")?.Value ?? "";
+
+					if (string.Equals(poly, "CraftHangarState", StringComparison.OrdinalIgnoreCase))
+					{
+						ship.HangarBlockCount++;
+					}
+					else if (string.Equals(poly, "DCLockerState", StringComparison.OrdinalIgnoreCase))
+					{
+						int.TryParse(se.Element("RestoresConsumed")?.Value, out int used);
+						ship.DcRestoresUsed += Math.Max(0, used);
+					}
+					else if (string.Equals(poly, "SavedComponentMagazineState", StringComparison.OrdinalIgnoreCase))
+					{
+						var expendedMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+						XElement statesEl = se.Element("States");
+						if (statesEl != null)
+						{
+							foreach (XElement st in statesEl.Elements("State"))
+							{
+								string mk = st.Element("MagazineKey")?.Value?.Trim();
+								int.TryParse(st.Element("Expended")?.Value, out int exp);
+								if (!string.IsNullOrEmpty(mk)) expendedMap[mk] = exp;
+							}
+						}
+
+						XElement magsEl = se.Element("Mags");
+						if (magsEl != null)
+						{
+							foreach (XElement mag in magsEl.Elements("Mag"))
+							{
+								string mk = mag.Element("MagazineKey")?.Value?.Trim() ?? "";
+								string munKey = mag.Element("MunitionKey")?.Value?.Trim() ?? "";
+								int.TryParse(mag.Element("Quantity")?.Value, out int qty);
+								expendedMap.TryGetValue(mk, out int exp);
+
+								CatalogMunition munDef = WarRoomCatalog.GetMunition(munKey);
+								string munName = munDef != null && !string.IsNullOrWhiteSpace(munDef.Name)
+									? munDef.Name
+									: CleanModPrefix(munKey);
+
+								ship.Magazines.Add(new AmmoStateInfo
+								{
+									MagazineKey = mk,
+									MunitionKey = munKey,
+									DisplayName = munName,
+									InitialQty = qty,
+									Expended = Math.Max(0, exp)
+								});
+							}
+						}
+					}
+				}
+			}
+		}
+
+		ship.ConsumedFuel = ParseFloat(valEl.Element("Resources")?.Element("ConsumedFuel")?.Value);
+	}
+
+	private static void EstimateRepairAndResupplyCosts(ParsedShipState s, CampaignRules rules)
+	{
+		rules ??= new CampaignRules();
+		if (s.IsDestroyed)
+		{
+			s.EstimatedRepairComponents = 0;
+			s.EstimatedRepairCredits = 0;
+			s.EstimatedResupplyComponents = 0;
+			s.EstimatedResupplyCredits = 0;
+			return;
+		}
+
+		float basePts = Math.Max(1f, rules.RepairSizeScaleBasePoints);
+		float minScale = Math.Max(0.1f, rules.RepairSizeScaleMin);
+		float maxScale = Math.Max(minScale, rules.RepairSizeScaleMax);
+		float sizeScale = Math.Clamp(s.PointCost / basePts, minScale, maxScale);
+		double roundStep = Math.Max(1.0, rules.CreditRoundingStep);
+
+		int destParts = s.DestroyedPartCount;
+		int dmgParts = s.DamagedParts.Count - destParts;
+
+		double rawComp = (destParts * rules.RepairCompPerDestroyedPart +
+						  dmgParts * rules.RepairCompPerDamagedPart +
+						  s.DcRestoresUsed * rules.RepairCompPerDcRestore) * sizeScale;
+
+		double rawCred = (destParts * rules.RepairCreditsPerDestroyedPart +
+						  dmgParts * rules.RepairCreditsPerDamagedPart +
+						  s.CrewLost * rules.RepairCreditsPerCrewLost) * sizeScale;
+
+		s.EstimatedRepairComponents = s.HasAnyDamage ? Math.Max(1, (int)Math.Ceiling(rawComp)) : 0;
+		s.EstimatedRepairCredits = s.HasAnyDamage ? Math.Max((int)roundStep, (int)(Math.Ceiling(rawCred / roundStep) * roundStep)) : 0;
+
+		double spentPoints = 0;
+		foreach (AmmoStateInfo mag in s.Magazines)
+		{
+			if (mag.Expended <= 0) continue;
+
+			if (mag.TemplatePointCost > 0f)
+			{
+				spentPoints += mag.Expended * mag.TemplatePointCost;
+				continue;
+			}
+
+			CatalogMunition munDef = WarRoomCatalog.GetMunition(mag.MunitionKey);
+			if (munDef != null && munDef.PointCost > 0)
+			{
+				spentPoints += mag.Expended * munDef.PointsPerRound;
+			}
+			else
+			{
+				bool isMissileOrBomb =
+					mag.MunitionKey.Contains("$MODMIS$", StringComparison.OrdinalIgnoreCase) ||
+					mag.DisplayName.Contains("Missile", StringComparison.OrdinalIgnoreCase) ||
+					mag.DisplayName.Contains("Bomb", StringComparison.OrdinalIgnoreCase) ||
+					mag.DisplayName.Contains("Rocket", StringComparison.OrdinalIgnoreCase) ||
+					mag.DisplayName.Contains("Torpedo", StringComparison.OrdinalIgnoreCase) ||
+					mag.DisplayName.Contains("Decoy", StringComparison.OrdinalIgnoreCase);
+
+				if (isMissileOrBomb) spentPoints += mag.Expended * 2.0;
+				else if (mag.InitialQty >= 1000) spentPoints += mag.Expended / 250.0;
+				else spentPoints += mag.Expended / 25.0;
+			}
+		}
+
+		s.EstimatedResupplyComponents = spentPoints > 0 ? Math.Max(1, (int)Math.Ceiling(spentPoints * rules.ResupplyCompPerMunitionPoint)) : 0;
+		s.EstimatedResupplyCredits = spentPoints > 0 ? Math.Max((int)roundStep, (int)(Math.Ceiling(spentPoints * rules.ResupplyCreditsPerMunitionPoint / roundStep) * roundStep)) : 0;
+	}
+
+	// --- 3. XML REPAIR & RESUPPLY PATCHER (Debuff-Safe + Exact StructureHP Clamp) ---
+
+	public static string PatchShipInSave(
+		XDocument doc,
+		string shipKey,
+		bool repairHullAndParts,
+		bool resupplyAmmo,
+		bool fullResetToFleet)
+	{
+		if (doc?.Root == null || string.IsNullOrEmpty(shipKey)) return "Invalid save or ship key.";
+
+		XElement stateShip = doc.Descendants("FleetState")
+			.SelectMany(fs => fs.Elements("Ship"))
+			.FirstOrDefault(s => string.Equals(s.Element("Key")?.Value?.Trim(), shipKey, StringComparison.OrdinalIgnoreCase));
+
+		if (stateShip == null)
+			return "Ship entry was not found in <FleetState> (already clean or factory-fresh).";
+
+		if (fullResetToFleet)
+		{
+			stateShip.Remove();
+			return "Removed ship from <FleetState> (will spawn factory-fresh from .fleet).";
+		}
+
+		XElement valEl = stateShip.Element("Value");
+		if (valEl == null) return "Ship <Value> block missing.";
+
+		// Resolve HullType from matching <Fleet>/<Ships>/<Ship> so we can restore exact StructureHP
+		string hullKey = doc.Descendants("Fleet")
+			.SelectMany(f => f.Element("Ships")?.Elements("Ship") ?? Enumerable.Empty<XElement>())
+			.FirstOrDefault(s => string.Equals(s.Element("Key")?.Value?.Trim(), shipKey, StringComparison.OrdinalIgnoreCase))
+			?.Element("HullType")?.Value?.Trim() ?? "";
+		CatalogHull hullDef = WarRoomCatalog.GetHull(hullKey);
+
+		List<string> actions = new List<string>();
+
+		if (repairHullAndParts)
+		{
+			XElement dmgEl = valEl.Element("Damage");
+			if (dmgEl != null)
+			{
+				dmgEl.Element("Parts")?.RemoveNodes();
+				dmgEl.Element("Armor")?.RemoveNodes();
+				if (hullDef != null && hullDef.StructureHP > 0f && dmgEl.Element("StructureHP") != null)
+					dmgEl.Element("StructureHP").Value = hullDef.StructureHP.ToString(CultureInfo.InvariantCulture);
+			}
+
+			XElement gs = valEl.Element("GameState");
+			if (gs != null)
+			{
+				if (gs.Element("Eliminated") != null) gs.Element("Eliminated").Value = "NotEliminated";
+				if (gs.Element("ActiveSelf") != null) gs.Element("ActiveSelf").Value = "true";
+				if (gs.Element("LaunchedLifeboats") != null) gs.Element("LaunchedLifeboats").Value = "false";
+				if (gs.Element("LifeboatsDisabled") != null) gs.Element("LifeboatsDisabled").Value = "false";
+				gs.Element("DCState")?.Element("RestoreParts")?.RemoveNodes();
+				gs.Element("DCState")?.Element("PriorityParts")?.RemoveNodes();
+			}
+
+			XElement crewAssigns = valEl.Element("CrewState")?.Element("Assignments");
+			if (crewAssigns != null)
+			{
+				foreach (XElement rem in crewAssigns.Descendants("Remove"))
+					rem.Value = "0";
+			}
+
+			foreach (XElement dc in valEl.Descendants("StateElement")
+				.Where(se => string.Equals(se.Attribute("PolyType")?.Value, "DCLockerState", StringComparison.OrdinalIgnoreCase)))
+			{
+				XElement rc = dc.Element("RestoresConsumed");
+				if (rc != null) rc.Value = "0";
+			}
 
 			// Clear component debuffs (fires, shorts, criticals) so repaired parts don't spawn burning
 			foreach (XElement debuffState in valEl.Descendants("StateElement")
@@ -957,6 +1000,173 @@ public static class NebulousSaveProcessor
 		}
 
 		return actions.Count > 0 ? string.Join("; ", actions) : "No changes applied.";
+	}
+
+	// --- 3B. PRE-BATTLE COMPILER: APPLY ALL DASHBOARD REPAIRS & FIELD PATCHES TO XML (2.4) ---
+
+	public static List<string> CompileLedgerRepairsToSave(XDocument doc, CampaignLedger ledger)
+	{
+		List<string> log = new List<string>();
+		if (doc?.Root == null || ledger == null) return log;
+
+		CampaignRules rules = ledger.Rules ?? new CampaignRules();
+
+		// 1. Remove scrapped/towed ships marked in RemovedXmlShipKeys
+		if (ledger.RemovedXmlShipKeys != null && ledger.RemovedXmlShipKeys.Count > 0)
+		{
+			foreach (string deadKey in ledger.RemovedXmlShipKeys.ToList())
+			{
+				XElement stShip = FindFleetStateShip(doc, deadKey);
+				if (stShip != null)
+				{
+					stShip.Remove();
+					log.Add($"Removed scrapped/towed ship key '{deadKey}' from <FleetState>.");
+				}
+			}
+			ledger.RemovedXmlShipKeys.Clear();
+		}
+
+		// 2. Patch every tracked ship in CampaignLedger
+		foreach (Fleet fl in ledger.Fleets)
+		{
+			foreach (Ship sh in fl.Ships)
+			{
+				if (string.IsNullOrWhiteSpace(sh.LastXmlShipKey)) continue;
+
+				if (sh.PendingXmlRemoveFromSave)
+				{
+					XElement rm = FindFleetStateShip(doc, sh.LastXmlShipKey);
+					if (rm != null)
+					{
+						rm.Remove();
+						log.Add($"{sh.Name}: removed from <FleetState> (towed/removed).");
+					}
+					sh.PendingXmlRemoveFromSave = false;
+					continue;
+				}
+
+				if (sh.PendingXmlFullOverhaul)
+				{
+					string msg = PatchShipInSave(doc, sh.LastXmlShipKey, repairHullAndParts: true, resupplyAmmo: sh.PendingXmlAmmoResupply, fullResetToFleet: false);
+					log.Add($"{sh.Name}: Wharf overhaul compiled ({msg}).");
+					sh.PendingXmlFullOverhaul = false;
+					sh.PendingXmlAmmoResupply = false;
+					sh.PendingXmlSyncRestores = false;
+					foreach (ShipPartStatus p in sh.DamagedParts) p.NeedsXmlPatch = false;
+					continue;
+				}
+
+				XElement stateShip = FindFleetStateShip(doc, sh.LastXmlShipKey);
+				XElement valEl = stateShip?.Element("Value");
+				if (valEl == null) continue;
+
+				// A. Field-repaired individual parts (verified RepairFloor/MinHP lock + debuff wipe)
+				int partsPatched = 0;
+				XElement partsRoot = valEl.Element("Damage")?.Element("Parts");
+				if (partsRoot != null && sh.DamagedParts != null)
+				{
+					foreach (ShipPartStatus p in sh.DamagedParts.Where(x => x.NeedsXmlPatch))
+					{
+						XElement partEl = partsRoot.Elements("SerializedPartDamage")
+							.FirstOrDefault(e => string.Equals(e.Element("Key")?.Value?.Trim(), p.PartKey, StringComparison.OrdinalIgnoreCase));
+						if (partEl == null) continue;
+
+						float maxHp = p.EstimatedMaxHP > 0f ? p.EstimatedMaxHP : p.HP;
+						float targetHp = Math.Clamp(p.HP, 0f, maxHp);
+						float lockedFloor = (targetHp >= maxHp - 0.05f)
+							? maxHp
+							: Math.Max(0f, targetHp - maxHp * rules.NebulousRepairBoundPercent);
+
+						if (partEl.Element("Destroyed") != null) partEl.Element("Destroyed").Value = p.Destroyed ? "true" : "false";
+						if (partEl.Element("HP") != null) partEl.Element("HP").Value = targetHp.ToString("0.###", CultureInfo.InvariantCulture);
+						if (partEl.Element("RepairFloor") != null) partEl.Element("RepairFloor").Value = lockedFloor.ToString("0.###", CultureInfo.InvariantCulture);
+						if (partEl.Element("MinHP") != null) partEl.Element("MinHP").Value = lockedFloor.ToString("0.###", CultureInfo.InvariantCulture);
+
+						ClearComponentDebuffs(valEl, p.PartKey);
+						p.NeedsXmlPatch = false;
+						partsPatched++;
+					}
+				}
+
+				if (partsPatched > 0)
+					log.Add($"{sh.Name}: compiled {partsPatched} field-repaired part(s) with locked DC repair caps.");
+
+				// B. Sync DC Locker RestoresConsumed after field repairs or Restore crafting
+				if (sh.PendingXmlSyncRestores || partsPatched > 0)
+				{
+					SyncShipDcLockerRestores(doc, valEl, sh);
+					sh.PendingXmlSyncRestores = false;
+				}
+
+				// C. Ammo resupply only
+				if (sh.PendingXmlAmmoResupply)
+				{
+					string msg = PatchShipInSave(doc, sh.LastXmlShipKey, repairHullAndParts: false, resupplyAmmo: true, fullResetToFleet: false);
+					log.Add($"{sh.Name}: {msg}.");
+					sh.PendingXmlAmmoResupply = false;
+				}
+			}
+		}
+
+		return log;
+	}
+
+	private static XElement FindFleetStateShip(XDocument doc, string shipKey)
+	{
+		return doc.Descendants("FleetState")
+			.SelectMany(fs => fs.Elements("Ship"))
+			.FirstOrDefault(s => string.Equals(s.Element("Key")?.Value?.Trim(), shipKey, StringComparison.OrdinalIgnoreCase));
+	}
+
+	private static void ClearComponentDebuffs(XElement shipValEl, string componentKey)
+	{
+		XElement comp = shipValEl.Element("Components")?.Elements("Component")
+			.FirstOrDefault(c => string.Equals(c.Element("Key")?.Value?.Trim(), componentKey, StringComparison.OrdinalIgnoreCase));
+		if (comp == null) return;
+
+		foreach (XElement debuffState in comp.Descendants("StateElement")
+			.Where(se => string.Equals(se.Attribute("PolyType")?.Value, "SavedComponentDebuffState", StringComparison.OrdinalIgnoreCase)))
+		{
+			foreach (XElement child in debuffState.Elements().Where(e => e.Name.LocalName != "NextDebuffID").ToList())
+				child.Remove();
+			XElement nextId = debuffState.Element("NextDebuffID");
+			if (nextId != null) nextId.Value = "0";
+		}
+	}
+
+	private static void SyncShipDcLockerRestores(XDocument doc, XElement shipValEl, Ship ship)
+	{
+		var socketCompMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		XElement fleetShip = doc.Descendants("Fleet")
+			.SelectMany(f => f.Element("Ships")?.Elements("Ship") ?? Enumerable.Empty<XElement>())
+			.FirstOrDefault(s => string.Equals(s.Element("Key")?.Value?.Trim(), ship.LastXmlShipKey, StringComparison.OrdinalIgnoreCase));
+
+		foreach (XElement sock in fleetShip?.Element("SocketMap")?.Elements("HullSocket") ?? Enumerable.Empty<XElement>())
+		{
+			string sk = sock.Element("Key")?.Value?.Trim();
+			string cn = sock.Element("ComponentName")?.Value?.Trim();
+			if (!string.IsNullOrEmpty(sk) && !string.IsNullOrEmpty(cn)) socketCompMap[sk] = cn;
+		}
+
+		int consumedToDistribute = Math.Max(0, ship.FieldRestoresCapacity - ship.FieldRestoresAvailable);
+
+		foreach (XElement comp in shipValEl.Element("Components")?.Elements("Component") ?? Enumerable.Empty<XElement>())
+		{
+			XElement dcState = comp.Descendants("StateElement")
+				.FirstOrDefault(se => string.Equals(se.Attribute("PolyType")?.Value, "DCLockerState", StringComparison.OrdinalIgnoreCase));
+			if (dcState == null) continue;
+
+			string sk = comp.Element("Key")?.Value?.Trim() ?? "";
+			CatalogComponent compDef = socketCompMap.TryGetValue(sk, out string rawKey) ? WarRoomCatalog.GetComponent(rawKey) : null;
+			if (compDef != null && !compDef.DcCanRestore) continue;
+
+			int lockerCap = compDef != null && compDef.DcRestoreCapacity > 0 ? compDef.DcRestoreCapacity : 5;
+			int assign = Math.Min(lockerCap, consumedToDistribute);
+			consumedToDistribute -= assign;
+
+			XElement rc = dcState.Element("RestoresConsumed");
+			if (rc != null) rc.Value = assign.ToString(CultureInfo.InvariantCulture);
+		}
 	}
 
 	// --- 4. CARRIER .FLEET AIR-WING READER & PATCHER ---
@@ -1070,28 +1280,30 @@ public static class NebulousSaveProcessor
 		return $"Patched carrier air wing (-{totalRemoved} lost, +{totalAdded} added).";
 	}
 
-	// --- 4B. SCAVENGE GENERATOR (2.3c — Catalog-Aware Compatibility & Yield) ---
+	// --- 4B. SCAVENGE GENERATOR (2.3c / 2.4 — Catalog-Aware & Rule-Driven) ---
 
 	public static ScavengeRollResult GenerateEnemyScavenge(
 		List<ParsedShipState> enemyShips,
 		HashSet<string> enabledShipKeys,
 		List<ParsedShipState> alliedShips,
 		string outcome,
-		Random rng = null)
+		Random rng = null,
+		CampaignRules rules = null,
+		List<ShipClassDef> availableClasses = null)
 	{
 		WarRoomCatalog.EnsureLoaded();
 		rng ??= new Random();
+		rules ??= new CampaignRules();
 		ScavengeRollResult result = new ScavengeRollResult();
 
 		double outcomeMult = outcome switch
 		{
-			"Victory" => 1.0,
-			"Withdrawal" => 0.45,
-			"Defeat" => 0.15,
+			"Victory" => rules.ScavengeVictoryMult,
+			"Withdrawal" => rules.ScavengeWithdrawalMult,
+			"Defeat" => rules.ScavengeDefeatMult,
 			_ => 0.75
 		};
 
-		// Build allied compatibility sets (exact munition keys + catalog TagClass|TagSubclass signatures)
 		var alliedMunKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 		var alliedAmmoSigs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -1118,36 +1330,30 @@ public static class NebulousSaveProcessor
 			if (enabledShipKeys == null || !enabledShipKeys.Contains(enemy.ShipKey))
 				continue;
 
-			double classMult = enemy.MappedClass switch
-			{
-				"Battleship" => 2.4,
-				"Carrier" => 2.2,
-				"Cruiser" => 1.65,
-				"Destroyer" => 1.25,
-				"Frigate" => 0.9,
-				_ => 0.65
-			};
+			double classMult = EngineeringMath.GetEffectiveScavengeMultiplier(enemy.MappedClass, availableClasses);
 
 			double structRatio = (enemy.MaxStructureHP > 0f)
 				? Math.Clamp(enemy.StructureHP / enemy.MaxStructureHP, 0f, 1f)
 				: (enemy.StructureHP > 1000f ? 0.75 : 0.45);
 
 			double hullIntegrityMult = enemy.IsAnnihilated
-				? 0.25
-				: (enemy.IsEvacuated ? 1.15 : (0.65 + 0.55 * structRatio));
+				? rules.ScavengeAnnihilatedMult
+				: (enemy.IsEvacuated ? rules.ScavengeEvacuatedMult : (rules.ScavengeDamagedBaseMult + rules.ScavengeDamagedStructScale * structRatio));
 
 			double intactCompRatio = enemy.TotalSocketComponents > 0
 				? Math.Max(0.15, 1.0 - (double)enemy.DestroyedSocketComponents / enemy.TotalSocketComponents)
 				: 0.35;
 
-			double Variance() => 0.72 + rng.NextDouble() * 0.56;
+			double varSpan = Math.Max(0.01, rules.ScavengeVarianceMax - rules.ScavengeVarianceMin);
+			double Variance() => rules.ScavengeVarianceMin + rng.NextDouble() * varSpan;
 			double ptsFactor = Math.Max(150, enemy.PointCost) / 100.0;
+			double roundStep = Math.Max(1.0, rules.CreditRoundingStep);
 
-			int min = (int)Math.Round(ptsFactor * 14.0 * classMult * hullIntegrityMult * outcomeMult * Variance());
-			int comp = (int)Math.Round(ptsFactor * 2.6 * classMult * (0.45 + intactCompRatio) * hullIntegrityMult * outcomeMult * Variance());
-			int fuel = (int)Math.Round(ptsFactor * 5.5 * classMult * hullIntegrityMult * outcomeMult * Variance());
-			int gas = (int)Math.Round(ptsFactor * 2.5 * classMult * hullIntegrityMult * outcomeMult * Variance());
-			int cred = (int)(Math.Round((ptsFactor * 65.0 * classMult * outcomeMult * Variance()) / 25.0) * 25.0);
+			int min = (int)Math.Round(ptsFactor * rules.ScavengeMineralsPer100Pts * classMult * hullIntegrityMult * outcomeMult * Variance());
+			int comp = (int)Math.Round(ptsFactor * rules.ScavengeComponentsPer100Pts * classMult * (0.45 + intactCompRatio) * hullIntegrityMult * outcomeMult * Variance());
+			int fuel = (int)Math.Round(ptsFactor * rules.ScavengeFuelPer100Pts * classMult * hullIntegrityMult * outcomeMult * Variance());
+			int gas = (int)Math.Round(ptsFactor * rules.ScavengeGasPer100Pts * classMult * hullIntegrityMult * outcomeMult * Variance());
+			int cred = (int)(Math.Round((ptsFactor * rules.ScavengeCreditsPer100Pts * classMult * outcomeMult * Variance()) / roundStep) * roundStep);
 
 			result.Minerals += Math.Max(0, min);
 			result.Components += Math.Max(0, comp);
@@ -1155,7 +1361,6 @@ public static class NebulousSaveProcessor
 			result.Gas += Math.Max(0, gas);
 			result.Credits += Math.Max(0, cred);
 
-			// Roll salvageable unexpended enemy munitions (preferring exact & caliber-compatible rounds)
 			List<string> shipAmmoNotes = new List<string>();
 			foreach (AmmoStateInfo mag in enemy.Magazines)
 			{
@@ -1171,10 +1376,12 @@ public static class NebulousSaveProcessor
 									alliedMunKeys.Contains(mag.DisplayName) ||
 									sigMatch;
 
-				double recoveryChance = (isCompatible ? 0.65 : 0.25) * hullIntegrityMult * outcomeMult;
+				double baseChance = isCompatible ? rules.ScavengeCompatibleAmmoChance : rules.ScavengeForeignAmmoChance;
+				double recoveryChance = baseChance * hullIntegrityMult * outcomeMult;
 				if (rng.NextDouble() > recoveryChance) continue;
 
-				double yieldFrac = (0.15 + rng.NextDouble() * 0.40) * hullIntegrityMult;
+				double yieldSpan = Math.Max(0.0, rules.ScavengeAmmoYieldMax - rules.ScavengeAmmoYieldMin);
+				double yieldFrac = (rules.ScavengeAmmoYieldMin + rng.NextDouble() * yieldSpan) * hullIntegrityMult;
 				int qty = Math.Max(1, (int)Math.Round(mag.Remaining * yieldFrac));
 
 				if (qty > 100) qty = (qty / 50) * 50;
@@ -1211,6 +1418,7 @@ public static class NebulousSaveProcessor
 
 	public static FleetImportResult ParseFleetFile(XDocument doc, List<ShipClassDef> availableClasses)
 	{
+		WarRoomCatalog.EnsureLoaded();
 		if (doc?.Root == null || doc.Root.Name.LocalName != "Fleet")
 			return null;
 
@@ -1270,7 +1478,24 @@ public static class NebulousSaveProcessor
 
 			if (isCarrierShip) result.HasCarriersOrCraft = true;
 
-			string mappedClass = MapHullToShipClass(hullType, availableClasses, isCarrierShip);
+			CatalogHull hullDef = WarRoomCatalog.GetHull(hullType);
+			string classLookupKey = hullDef != null && !string.IsNullOrWhiteSpace(hullDef.Classification)
+				? hullDef.Classification
+				: hullType;
+			string mappedClass = MapHullToShipClass(classLookupKey, availableClasses, isCarrierShip);
+
+			int totalRestoreCap = 0;
+			XElement socketMap = shipEl.Element("SocketMap");
+			if (socketMap != null)
+			{
+				foreach (XElement sock in socketMap.Elements("HullSocket"))
+				{
+					string rawComp = sock.Element("ComponentName")?.Value?.Trim() ?? "";
+					CatalogComponent compDef = WarRoomCatalog.GetComponent(rawComp);
+					if (compDef != null && compDef.IsDCLocker && compDef.DcCanRestore)
+						totalRestoreCap += compDef.DcRestoreCapacity;
+				}
+			}
 
 			Dictionary<string, int> ammoTotals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 			foreach (XElement mag in shipEl.Descendants("MagSaveData"))
@@ -1305,11 +1530,28 @@ public static class NebulousSaveProcessor
 			if (craftParts.Count > 0) noteSegments.Add($"Craft ({totalCraftCount}): {string.Join(", ", craftParts)}");
 			if (ammoParts.Count > 0) noteSegments.Add($"Ammo: {string.Join(", ", ammoParts)}");
 
+			string xmlShipKey = shipEl.Element("Key")?.Value?.Trim() ?? "";
+			ShipClassDef classDef = availableClasses?.FirstOrDefault(c => c.ClassName.Equals(mappedClass, StringComparison.OrdinalIgnoreCase));
+			bool isTender = classDef?.IsReplenishmentVessel ?? false;
+			int tenderCap = isTender ? (classDef.DefaultTenderRestores > 0 ? classDef.DefaultTenderRestores : 12) : 0;
+
 			Ship importedShip = new Ship
 			{
 				Name = string.IsNullOrEmpty(shipNum) ? shipName : $"{shipName} ({shipNum})",
 				ShipClass = mappedClass,
-				AmmoLoad = string.Join(" | ", noteSegments)
+				AmmoLoad = string.Join(" | ", noteSegments),
+				LastXmlShipKey = xmlShipKey,
+				SourceFleetName = result.ParsedFleet.Name ?? "",
+				HullSaveKey = hullType,
+				PointCost = cost > 0 ? cost : (hullDef?.PointCost ?? 0),
+				MaxStructureHP = hullDef?.StructureHP ?? 0f,
+				StructureHP = hullDef?.StructureHP ?? 0f,
+				FieldRestoresCapacity = totalRestoreCap,
+				FieldRestoresAvailable = totalRestoreCap,
+				IsReplenishmentVessel = isTender,
+				IsVirtualOffMap = classDef?.IsVirtualOffMap ?? false,
+				TenderRestoreCapacity = tenderCap,
+				TenderRestorePool = tenderCap
 			};
 
 			result.ParsedFleet.Ships.Add(importedShip);
@@ -1393,6 +1635,88 @@ public static class NebulousSaveProcessor
 			}
 		}
 		return null;
+	}
+
+	public static Fleet BuildFleetFromParsedPlayer(
+		ParsedPlayerReport player,
+		List<ShipClassDef> availableClasses,
+		CampaignRules rules = null)
+	{
+		if (player == null) return null;
+		rules ??= new CampaignRules();
+
+		string fleetName = string.IsNullOrWhiteSpace(player.FleetName)
+			? $"{player.Name} Fleet"
+			: player.FleetName;
+
+		Fleet fleet = new Fleet { Name = fleetName };
+
+		foreach (ParsedShipState parsed in player.Ships)
+		{
+			ShipClassDef classDef = availableClasses?.FirstOrDefault(c =>
+				c.ClassName != null && c.ClassName.Equals(parsed.MappedClass, StringComparison.OrdinalIgnoreCase));
+			bool isTender = classDef?.IsReplenishmentVessel ?? false;
+			int tenderCap = isTender
+				? (classDef.DefaultTenderRestores > 0 ? classDef.DefaultTenderRestores : rules.DefaultTenderRestoreCapacity)
+				: 0;
+
+			List<string> ammoSummary = parsed.Magazines
+				.Where(m => m.Remaining > 0)
+				.GroupBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase)
+				.Select(g => $"{g.Sum(x => x.Remaining)}x {g.Key}")
+				.ToList();
+
+			List<string> noteSegments = new List<string> { $"{parsed.HullType} ({parsed.PointCost} pts)" };
+			if (ammoSummary.Count > 0)
+				noteSegments.Add($"Ammo: {string.Join(", ", ammoSummary)}");
+
+			Ship ship = new Ship
+			{
+				Name = string.IsNullOrEmpty(parsed.Number) ? parsed.Name : $"{parsed.Name} ({parsed.Number})",
+				ShipClass = parsed.MappedClass,
+				AmmoLoad = string.Join(" | ", noteSegments),
+				LastXmlShipKey = parsed.ShipKey,
+				Commander = player.IsBot ? "" : (player.Name ?? ""),
+				SourceFleetName = fleetName,
+				HullSaveKey = parsed.HullSaveKey,
+				PointCost = parsed.PointCost,
+				DamageStatus = parsed.ShortDamageSummary,
+				WreckStatus = parsed.WreckStateLabel,
+				StructureHP = parsed.StructureHP,
+				MaxStructureHP = parsed.MaxStructureHP,
+				CrewLost = parsed.CrewLost,
+				DcRestoresConsumed = parsed.DcRestoresUsed,
+				FieldRestoresCapacity = parsed.TotalRestoreCapacity,
+				FieldRestoresAvailable = parsed.RemainingRestores,
+				IsReplenishmentVessel = isTender,
+				IsVirtualOffMap = classDef?.IsVirtualOffMap ?? false,
+				TenderRestoreCapacity = tenderCap,
+				TenderRestorePool = tenderCap,
+				DamagedParts = parsed.DamagedParts.Select(p => new ShipPartStatus
+				{
+					PartKey = p.PartKey,
+					DisplayName = p.DisplayName,
+					IsComponent = p.IsComponent,
+					Destroyed = p.Destroyed,
+					HP = p.HP,
+					RepairFloor = p.RepairFloor,
+					EstimatedMaxHP = p.EstimatedMaxHP,
+					FunctioningThreshold = p.FunctioningThreshold
+				}).ToList(),
+				MagazineStates = parsed.Magazines.Select(m => new ShipMagazineStatus
+				{
+					MagazineKey = m.MagazineKey,
+					MunitionKey = m.MunitionKey,
+					DisplayName = m.DisplayName,
+					InitialQty = m.InitialQty,
+					Expended = m.Expended
+				}).ToList()
+			};
+
+			fleet.Ships.Add(ship);
+		}
+
+		return fleet;
 	}
 
 	public static string CleanModPrefix(string key)

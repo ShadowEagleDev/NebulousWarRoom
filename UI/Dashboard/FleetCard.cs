@@ -23,7 +23,10 @@ public partial class FleetCard : PanelContainer
 	private VBoxContainer _shipRowsContainer;
 	private Button _editOverlayBtn;
 
+	private Godot.Label _towingLabel;
+	private HBoxContainer _cardFooterBar;
 	private Button _detailsToggleBtn;
+	private Button _engineeringBtn;
 	private PanelContainer _detailsDrawer;
 	private RichTextLabel _detailsText;
 
@@ -58,6 +61,27 @@ public partial class FleetCard : PanelContainer
 
 	private void BuildDropdownUI()
 	{
+		_towingLabel = new Godot.Label
+		{
+			Name = "TowingLabel",
+			Visible = false,
+			AutowrapMode = TextServer.AutowrapMode.WordSmart,
+			MouseFilter = MouseFilterEnum.Ignore
+		};
+		_towingLabel.AddThemeFontSizeOverride("font_size", 11);
+		_towingLabel.AddThemeColorOverride("font_color", new Color(1f, 0.78f, 0.30f));
+		_mainVBox.AddChild(_towingLabel);
+		_mainVBox.MoveChild(_towingLabel, _shipRowsContainer.GetIndex());
+
+		_cardFooterBar = new HBoxContainer
+		{
+			Name = "CardFooterBar",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			MouseFilter = MouseFilterEnum.Ignore
+		};
+		_cardFooterBar.AddThemeConstantOverride("separation", 6);
+		_mainVBox.AddChild(_cardFooterBar);
+
 		_detailsToggleBtn = new Button
 		{
 			Name = "DetailsToggleBtn",
@@ -68,7 +92,23 @@ public partial class FleetCard : PanelContainer
 		};
 		_detailsToggleBtn.AddThemeFontSizeOverride("font_size", 12);
 		_detailsToggleBtn.Pressed += OnToggleExpanded;
-		_mainVBox.AddChild(_detailsToggleBtn);
+		_cardFooterBar.AddChild(_detailsToggleBtn);
+
+		_engineeringBtn = new Button
+		{
+			Name = "EngineeringBtn",
+			Text = "⚙ Engineering",
+			Visible = false,
+			MouseFilter = MouseFilterEnum.Stop,
+			SizeFlagsHorizontal = SizeFlags.ShrinkEnd
+		};
+		_engineeringBtn.AddThemeFontSizeOverride("font_size", 12);
+		_engineeringBtn.Pressed += () =>
+		{
+			if (_myFleet != null)
+				FleetEngineeringModal.RequestOpen?.Invoke(_myFleet, _isOwnedByLocalCommander);
+		};
+		_cardFooterBar.AddChild(_engineeringBtn);
 
 		_detailsDrawer = new PanelContainer
 		{
@@ -154,8 +194,28 @@ public partial class FleetCard : PanelContainer
 		_resourceLabel.Text = $"Min: {_myFleet.TotalMinerals} | Gas: {_myFleet.TotalGas} | Comp: {_myFleet.TotalComponents}";
 		_fuelLabel.Text = $"Fuel: {_myFleet.TotalFuel}";
 
+		int towCount = _myFleet.TowedWreckNames?.Count ?? 0;
+		if (towCount > 0)
+		{
+			_towingLabel.Text = $"⚓ TOWING: {string.Join(", ", _myFleet.TowedWreckNames)}";
+			_towingLabel.Visible = true;
+		}
+		else
+		{
+			_towingLabel.Visible = false;
+		}
+
 		int totalShips = _myFleet.Ships.Count;
 		int shipsWithDetails = _myFleet.Ships.Count(HasDetailedLoadout);
+		bool hasAttention = _myFleet.Ships.Any(s =>
+			(!string.IsNullOrWhiteSpace(s.WreckStatus) && !s.WreckStatus.Equals("Operational", StringComparison.OrdinalIgnoreCase)) ||
+			(s.DamagedParts != null && s.DamagedParts.Count > 0));
+
+		_engineeringBtn.Visible = totalShips > 0;
+		_engineeringBtn.Text = hasAttention ? "⚙ Repairs!" : "⚙ Engineering";
+		_engineeringBtn.AddThemeColorOverride("font_color",
+			hasAttention ? new Color(1f, 0.80f, 0.30f) : new Color(0.76f, 0.86f, 0.96f));
+
 		bool isBigFleet = totalShips > CollapsedShipLimit;
 		bool needsDropdown = isBigFleet || shipsWithDetails > 0;
 		bool isExpanded = needsDropdown && ExpandedFleets.Contains(_myFleet.Name ?? "");
@@ -263,6 +323,18 @@ public partial class FleetCard : PanelContainer
 			};
 			dmgLbl.AddThemeColorOverride("font_color", col);
 			row.AddChild(dmgLbl);
+		}
+		else if (ship.IsReplenishmentVessel)
+		{
+			Godot.Label tendLbl = new Godot.Label
+			{
+				Text = ship.IsVirtualOffMap ? "[AUX-OFFMAP]" : "[TENDER]",
+				TooltipText = $"Replenishment Vessel — Tender Restores: {ship.TenderRestorePool}",
+				SizeFlagsHorizontal = SizeFlags.ShrinkEnd,
+				MouseFilter = MouseFilterEnum.Ignore
+			};
+			tendLbl.AddThemeColorOverride("font_color", WarRoomUX.PrimaryColor);
+			row.AddChild(tendLbl);
 		}
 
 		Godot.Label classLbl = new Godot.Label

@@ -1,7 +1,9 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Text.Json;
+using System.Xml.Linq;
 
 public partial class FleetEditorModal : ColorRect
 {
@@ -33,6 +35,8 @@ public partial class FleetEditorModal : ColorRect
 	private HBoxContainer _ownerRow;
 	private OptionButton _ownerSelector;
 	private Godot.Label _modeHintLabel;
+	private Button _appendFleetBtn;
+	private FileDialog _appendFleetDialog;
 
 	private bool _isDragging = false;
 
@@ -60,6 +64,16 @@ public partial class FleetEditorModal : ColorRect
 		_deleteFleetBtn.Pressed += () => OnDeleteFleetRequested?.Invoke(_originalFleet);
 		_cancelBtn.Pressed += () => OnCancelRequested?.Invoke();
 		_saveBtn.Pressed += () => OnSaveRequested?.Invoke(_originalFleet, _workingFleet);
+
+		_appendFleetDialog = new FileDialog
+		{
+			Title = "Append Nebulous .fleet Into This Campaign Fleet",
+			FileMode = FileDialog.FileModeEnum.OpenFile,
+			Access = FileDialog.AccessEnum.Filesystem,
+			Filters = new[] { "*.fleet ; Nebulous Fleet XML", "*.xml ; XML Files" }
+		};
+		_appendFleetDialog.FileSelected += OnAppendFleetFileSelected;
+		AddChild(_appendFleetDialog);
 	}
 
 	private void BuildOwnershipRow()
@@ -89,8 +103,84 @@ public partial class FleetEditorModal : ColorRect
 		_modeHintLabel.AddThemeColorOverride("font_color", new Color(0.65f, 0.80f, 0.95f));
 		_ownerRow.AddChild(_modeHintLabel);
 
+		_appendFleetBtn = new Button
+		{
+			Text = "+ Append .fleet",
+			TooltipText = "Append another player's Nebulous .fleet file directly into this Campaign Fleet (keeps Ship GUIDs)"
+		};
+		_appendFleetBtn.AddThemeColorOverride("font_color", new Color(0.45f, 1f, 0.62f));
+		_appendFleetBtn.Pressed += OnOpenAppendFleetDialog;
+		_ownerRow.AddChild(_appendFleetBtn);
+
+		Button engBtn = new Button
+		{
+			Text = "⚙ Engineering & Repairs",
+			TooltipText = "Open Field Repairs, Restore Crafting, Wharf Overhauls & Wreck Ops for this fleet"
+		};
+		engBtn.AddThemeColorOverride("font_color", new Color(1f, 0.82f, 0.38f));
+		engBtn.Pressed += () =>
+		{
+			Fleet target = _originalFleet;
+			OnCancelRequested?.Invoke();
+			if (target != null)
+				FleetEngineeringModal.RequestOpen?.Invoke(target, !_commanderMode);
+		};
+		_ownerRow.AddChild(engBtn);
+
 		mainVBox.AddChild(_ownerRow);
 		mainVBox.MoveChild(_ownerRow, insertIdx);
+	}
+
+	private void OnOpenAppendFleetDialog()
+	{
+		if (_commanderMode) return;
+		ConfigFile cfg = new ConfigFile();
+		if (cfg.Load("user://nebulous_paths.cfg") == Error.Ok)
+		{
+			string baseDir = (string)cfg.GetValue("nebulous", "base_dir", "");
+			string fleetsDir = Path.Combine(baseDir, "Saves", "Fleets");
+			if (Directory.Exists(fleetsDir)) _appendFleetDialog.CurrentDir = fleetsDir;
+			else if (Directory.Exists(baseDir)) _appendFleetDialog.CurrentDir = baseDir;
+		}
+		_appendFleetDialog.PopupCenteredRatio(0.70f);
+	}
+
+	private void OnAppendFleetFileSelected(string filePath)
+	{
+		if (_commanderMode || _workingFleet == null) return;
+		try
+		{
+			string globalPath = ProjectSettings.GlobalizePath(filePath);
+			XDocument doc = XDocument.Load(globalPath);
+			FleetImportResult parsed = NebulousSaveProcessor.ParseFleetFile(doc, _masterLedger?.ShipClasses);
+			if (parsed?.ParsedFleet == null || parsed.ParsedFleet.Ships.Count == 0)
+			{
+				_modeHintLabel.Text = "No ships found in selected .fleet file.";
+				return;
+			}
+
+			foreach (Ship s in parsed.ParsedFleet.Ships)
+			{
+				_workingFleet.Ships.Add(s);
+			}
+
+			_modeHintLabel.Text = $"Appended {parsed.ParsedFleet.Ships.Count} ship(s) from '{parsed.ParsedFleet.Name}'. Click Save Changes.";
+			RedrawRows();
+			WarRoomUX.PlayNotifyFeedback();
+
+			UnknownClassResolverModal.RequestResolve?.Invoke(parsed.ParsedFleet.Ships, () =>
+			{
+				_newShipClassSelector.Clear();
+				foreach (var shipClass in _masterLedger.ShipClasses)
+					_newShipClassSelector.AddItem(shipClass.ClassName);
+				RedrawRows();
+			});
+		}
+		catch (Exception ex)
+		{
+			_modeHintLabel.Text = $"Append failed: {ex.Message}";
+			WarRoomUX.PlayAlertFeedback();
+		}
 	}
 
 	private void OnWindowGuiInput(InputEvent @event)
@@ -113,7 +203,20 @@ public partial class FleetEditorModal : ColorRect
 		if (string.IsNullOrEmpty(newName)) return;
 
 		string selectedClass = _newShipClassSelector.GetItemText(_newShipClassSelector.Selected);
-		_workingFleet.Ships.Add(new Ship { Name = newName, ShipClass = selectedClass });
+		ShipClassDef def = _masterLedger?.ShipClasses?.Find(c => c.ClassName == selectedClass);
+		int defaultCap = _masterLedger?.Rules?.DefaultTenderRestoreCapacity ?? 12;
+		int tenderCap = (def != null && def.DefaultTenderRestores > 0) ? def.DefaultTenderRestores : defaultCap;
+
+		Ship added = new Ship
+		{
+			Name = newName,
+			ShipClass = selectedClass,
+			IsReplenishmentVessel = def?.IsReplenishmentVessel ?? false,
+			IsVirtualOffMap = def?.IsVirtualOffMap ?? false,
+			TenderRestoreCapacity = (def?.IsReplenishmentVessel ?? false) ? tenderCap : 0,
+			TenderRestorePool = (def?.IsReplenishmentVessel ?? false) ? tenderCap : 0
+		};
+		_workingFleet.Ships.Add(added);
 
 		_newShipNameInput.Text = "";
 		RedrawRows();
@@ -133,6 +236,7 @@ public partial class FleetEditorModal : ColorRect
 
 		_addShipBox.Visible = !commanderMode;
 		_deleteFleetBtn.Visible = !commanderMode;
+		_appendFleetBtn.Visible = !commanderMode;
 		_ownerSelector.Disabled = commanderMode;
 		_saveBtn.Text = commanderMode ? "Submit Loadout Updates" : "Save Changes";
 		_modeHintLabel.Text = commanderMode

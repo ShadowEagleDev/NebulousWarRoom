@@ -519,6 +519,10 @@ public partial class WarRoomUX : Node
 	public static void PlayBattleVictory() => Instance?._audio?.PlayBattleVictory();
 	public static void PlayBattleDefeat() => Instance?._audio?.PlayBattleDefeat();
 	public static void PlayBattleWithdrawal() => Instance?._audio?.PlayBattleWithdrawal();
+	public static void PlayStampSlam() => Instance?._audio?.PlayStampSlam();
+	public static void PlayDispatchSent() => Instance?._audio?.PlayDispatchSent();
+	public static void PlayIncomingDispatch() => Instance?._audio?.PlayIncomingDispatch();
+	public static void PlayBreakingNews() => Instance?._audio?.PlayBreakingNews();
 
 	public static void PulseControl(Control ctrl, Color flashColor)
 	{

@@ -25,7 +25,23 @@ public class Ship
 	public int FieldRestoresAvailable { get; set; } = 0;
 	public List<ShipPartStatus> DamagedParts { get; set; } = new List<ShipPartStatus>();
 	public List<ShipMagazineStatus> MagazineStates { get; set; } = new List<ShipMagazineStatus>();
+
+	// Replenishment Vessel / Tender & Pre-Battle XML Compiler flags (2.4)
+	public bool IsReplenishmentVessel { get; set; } = false;
+	public bool IsVirtualOffMap { get; set; } = false;
+	public int TenderRestoreCapacity { get; set; } = 0; // 0 = use CampaignRules.DefaultTenderRestoreCapacity
+	public int TenderRestorePool { get; set; } = 0;
+	public int PointCost { get; set; } = 0;
+
+	public bool PendingXmlFullOverhaul { get; set; } = false;
+	public bool PendingXmlAmmoResupply { get; set; } = false;
+	public bool PendingXmlSyncRestores { get; set; } = false;
+	public bool PendingXmlRemoveFromSave { get; set; } = false;
+
+	public string Commander { get; set; } = "";
+	public string SourceFleetName { get; set; } = "";
 	public string HullSaveKey { get; set; } = "";
+
 	public float MaxStructureHP { get; set; } = 0f;
 	public int FieldRestoresCapacity { get; set; } = 0;
 }
@@ -132,6 +148,10 @@ public class CampaignLedger
 	public bool AllowPlayerResearch { get; set; } = true;
 	public List<PlayerAccount> Accounts { get; set; } = new List<PlayerAccount>();
 	public List<string> SalvagedConsumables { get; set; } = new List<string>();
+	public CampaignRules Rules { get; set; } = new CampaignRules();
+	public List<EngineeringWorkOrder> ActiveWorkOrders { get; set; } = new List<EngineeringWorkOrder>();
+	public List<string> RemovedXmlShipKeys { get; set; } = new List<string>();
+	public BureaucracyConfig Bureaucracy { get; set; } = new BureaucracyConfig();
 
 	public CampaignLedger()
 	{
@@ -245,30 +265,124 @@ public class CampaignLedger
 				int totalVolume = station.StoredMinerals + station.StoredGas + station.StoredComponents + station.StoredFuel;
 				if (totalVolume > station.MaxStorage)
 				{
-					int excess = totalVolume - station.MaxStorage;
-					int lost = excess;
+					CampaignRules rules = Rules ?? new CampaignRules();
+					if (rules.EnforceWarehouseOverflow)
+					{
+						int excess = totalVolume - station.MaxStorage;
+						int lost = excess;
 
-					int trimMin = Math.Min(station.StoredMinerals, excess);
-					station.StoredMinerals -= trimMin;
-					excess -= trimMin;
+						int trimMin = Math.Min(station.StoredMinerals, excess);
+						station.StoredMinerals -= trimMin;
+						excess -= trimMin;
 
-					int trimGas = Math.Min(station.StoredGas, excess);
-					station.StoredGas -= trimGas;
-					excess -= trimGas;
+						int trimGas = Math.Min(station.StoredGas, excess);
+						station.StoredGas -= trimGas;
+						excess -= trimGas;
 
-					int trimFuel = Math.Min(station.StoredFuel, excess);
-					station.StoredFuel -= trimFuel;
-					excess -= trimFuel;
+						int trimFuel = Math.Min(station.StoredFuel, excess);
+						station.StoredFuel -= trimFuel;
+						excess -= trimFuel;
 
-					int trimComp = Math.Min(station.StoredComponents, excess);
-					station.StoredComponents -= trimComp;
+						int trimComp = Math.Min(station.StoredComponents, excess);
+						station.StoredComponents -= trimComp;
 
-					report.Add(new CycleLogEntry { Message = $"[color=red]- WARNING: {station.Name} warehouse overflowed! {lost} units lost.[/color]", RelatedOwner = owner, IsWarning = true });
+						report.Add(new CycleLogEntry { Message = $"[color=red]- WARNING: {station.Name} warehouse overflowed! {lost} units lost.[/color]", RelatedOwner = owner, IsWarning = true });
+					}
+					else
+					{
+						report.Add(new CycleLogEntry { Message = $"[color=orange]- WARNING: {station.Name} over warehouse capacity ({totalVolume}/{station.MaxStorage}).[/color]", RelatedOwner = owner, IsWarning = true });
+					}
+				}
+			}
+		}
+
+		// 5. Process Engineering Work Orders (Restore Crafting, Wharf Overhauls, Wreck Rebuilds)
+		if (ActiveWorkOrders != null && ActiveWorkOrders.Count > 0)
+		{
+			List<EngineeringWorkOrder> completed = new List<EngineeringWorkOrder>();
+			foreach (EngineeringWorkOrder order in ActiveWorkOrders)
+			{
+				order.CyclesRemaining--;
+				if (order.CyclesRemaining <= 0)
+				{
+					completed.Add(order);
+				}
+			}
+
+			foreach (EngineeringWorkOrder done in completed)
+			{
+				ActiveWorkOrders.Remove(done);
+				string msg = CompleteWorkOrder(done);
+				if (!string.IsNullOrEmpty(msg))
+				{
+					report.Add(new CycleLogEntry
+					{
+						Message = $"[color=#55ee88]- {msg}[/color]",
+						RelatedOwner = done.RelatedOwner
+					});
 				}
 			}
 		}
 
 		return report;
+	}
+
+	public string CompleteWorkOrder(EngineeringWorkOrder order)
+	{
+		if (order == null) return "";
+		Rules ??= new CampaignRules();
+
+		Fleet fleet = Fleets.FirstOrDefault(f => f.Name == order.FleetName);
+		Ship ship = fleet?.Ships.FirstOrDefault(s => s.Name == order.ShipName);
+		if (ship == null)
+			return $"Work order '{order.OrderType}' for '{order.ShipName}' cancelled (ship no longer in fleet).";
+
+		if (order.OrderType == "CraftRestore")
+		{
+			if (order.TargetTenderPool && ship.IsReplenishmentVessel)
+			{
+				int cap = ship.TenderRestoreCapacity > 0 ? ship.TenderRestoreCapacity : Rules.DefaultTenderRestoreCapacity;
+				ship.TenderRestorePool = Math.Min(cap, ship.TenderRestorePool + Math.Max(1, order.Quantity));
+				return $"{ship.Name} fabricated +{order.Quantity} Tender Restore(s) ({ship.TenderRestorePool}/{cap}).";
+			}
+			else
+			{
+				int cap = Math.Max(ship.FieldRestoresCapacity, ship.FieldRestoresAvailable + order.Quantity);
+				ship.FieldRestoresAvailable = Math.Min(cap, ship.FieldRestoresAvailable + Math.Max(1, order.Quantity));
+				ship.DcRestoresConsumed = Math.Max(0, ship.FieldRestoresCapacity - ship.FieldRestoresAvailable);
+				ship.PendingXmlSyncRestores = true;
+				return $"{ship.Name} fabricated +{order.Quantity} Ship Restore(s) ({ship.FieldRestoresAvailable}/{ship.FieldRestoresCapacity}).";
+			}
+		}
+
+		if (order.OrderType == "WharfOverhaul" || order.OrderType == "WreckRebuild")
+		{
+			ship.DamagedParts.Clear();
+			ship.DamageStatus = "Operational";
+			ship.WreckStatus = "Operational";
+			if (ship.MaxStructureHP > 0f) ship.StructureHP = ship.MaxStructureHP;
+			ship.CrewLost = 0;
+			ship.DcRestoresConsumed = 0;
+			ship.FieldRestoresAvailable = ship.FieldRestoresCapacity;
+			if (ship.IsReplenishmentVessel)
+				ship.TenderRestorePool = ship.TenderRestoreCapacity > 0 ? ship.TenderRestoreCapacity : Rules.DefaultTenderRestoreCapacity;
+
+			if (order.IncludeAmmoResupply && ship.MagazineStates != null)
+			{
+				foreach (ShipMagazineStatus mag in ship.MagazineStates)
+					mag.Expended = 0;
+				ship.PendingXmlAmmoResupply = true;
+			}
+
+			ship.PendingXmlFullOverhaul = true;
+			ship.PendingXmlRemoveFromSave = false;
+			fleet?.TowedWreckNames?.RemoveAll(n => n.Equals(ship.Name, StringComparison.OrdinalIgnoreCase));
+
+			string label = order.OrderType == "WreckRebuild" ? "Wreck rebuild complete" : "Wharf overhaul complete";
+			return $"{label}: {ship.Name} is 100% operational at {order.StationName}.";
+		}
+
+		return "";
 	}
 
 	public static bool CanAccountAccess(string ownerField, PlayerAccount account)
@@ -631,6 +745,10 @@ public class ShipClassDef
 	public int MaxGas { get; set; }
 	public int MaxComponents { get; set; }
 	public int MaxFuel { get; set; }
+	public float ScavengeMultiplier { get; set; } = 0f; // 0 = auto fallback by class name
+	public bool IsReplenishmentVessel { get; set; } = false;
+	public bool IsVirtualOffMap { get; set; } = false;
+	public int DefaultTenderRestores { get; set; } = 0; // 0 = use CampaignRules.DefaultTenderRestoreCapacity
 }
 
 // 6. TECH TREE NODE
@@ -739,6 +857,7 @@ public class ShipPartStatus
 	public float RepairFloor { get; set; }
 	public float EstimatedMaxHP { get; set; }
 	public float FunctioningThreshold { get; set; }
+	public bool NeedsXmlPatch { get; set; } = false;
 }
 
 public class ShipMagazineStatus
@@ -765,4 +884,491 @@ public class BattleResolutionPayload
 	public bool TargetIsStation { get; set; } = true;
 	public string ConsumablesAwarded { get; set; } = "";
 	public int AlliedShipsSynced { get; set; }
+}
+
+// 13. CONFIGURABLE CAMPAIGN RULES (GUI + JSON PRESET)
+public class CampaignRules
+{
+	// --- A. Field Repairs & Restores ---
+	public float ShipFieldRepairBonusPercent { get; set; } = 0.10f;  // target = functioningThreshold + maxHP * 10%
+	public float NebulousRepairBoundPercent { get; set; } = 0.10f;   // vanilla BaseUpperRepairPercent for RepairFloor/MinHP lock
+	public float TenderRepairCapPercent { get; set; } = 0.75f;       // max HP % a Replenishment Vessel can restore to
+	public int DefaultTenderRestoreCapacity { get; set; } = 12;
+	public int RestoreCraftComponents { get; set; } = 10;
+	public int RestoreCraftCredits { get; set; } = 150;
+	public int RestoreCraftCycles { get; set; } = 1;
+
+	// --- B. Wharf Overhaul & Resupply ---
+	public bool RequireWharfModule { get; set; } = true;
+	public int WharfOverhaulCycles { get; set; } = 1;
+	public float RepairCompPerDestroyedPart { get; set; } = 4.0f;
+	public float RepairCompPerDamagedPart { get; set; } = 1.5f;
+	public float RepairCompPerDcRestore { get; set; } = 1.0f;
+	public float RepairCreditsPerDestroyedPart { get; set; } = 120.0f;
+	public float RepairCreditsPerDamagedPart { get; set; } = 45.0f;
+	public float RepairCreditsPerCrewLost { get; set; } = 15.0f;
+	public float ResupplyCompPerMunitionPoint { get; set; } = 0.35f;
+	public float ResupplyCreditsPerMunitionPoint { get; set; } = 15.0f;
+	public float RepairSizeScaleBasePoints { get; set; } = 500.0f;
+	public float RepairSizeScaleMin { get; set; } = 0.50f;
+	public float RepairSizeScaleMax { get; set; } = 2.50f;
+	public int CreditRoundingStep { get; set; } = 25;
+	public float CraftReplacementCompPerPoint { get; set; } = 0.40f;
+	public float CraftReplacementCreditsPerPoint { get; set; } = 20.0f;
+
+	// --- C. Wrecks & Towing (Phase 3 ready) ---
+	public float AnnihilatedModuleRatio { get; set; } = 0.85f;
+	public float WreckRebuildCostPercent { get; set; } = 0.50f;
+	public float WreckRebuildCompPerShipPoint { get; set; } = 0.12f;
+	public float WreckRebuildCreditsPerShipPoint { get; set; } = 3.0f;
+	public int WreckRebuildCycles { get; set; } = 2;
+	public float TowingFuelPenaltyPercent { get; set; } = 0.35f;
+	public int TowingExtraTransitCycles { get; set; } = 1;
+
+	// --- D. Battle Scavenge Generator ---
+	public float ScavengeVictoryMult { get; set; } = 1.00f;
+	public float ScavengeWithdrawalMult { get; set; } = 0.45f;
+	public float ScavengeDefeatMult { get; set; } = 0.15f;
+	public float ScavengeMineralsPer100Pts { get; set; } = 14.0f;
+	public float ScavengeComponentsPer100Pts { get; set; } = 2.6f;
+	public float ScavengeFuelPer100Pts { get; set; } = 5.5f;
+	public float ScavengeGasPer100Pts { get; set; } = 2.5f;
+	public float ScavengeCreditsPer100Pts { get; set; } = 65.0f;
+	public float ScavengeVarianceMin { get; set; } = 0.72f;
+	public float ScavengeVarianceMax { get; set; } = 1.28f;
+	public float ScavengeCompatibleAmmoChance { get; set; } = 0.65f;
+	public float ScavengeForeignAmmoChance { get; set; } = 0.25f;
+	public float ScavengeAnnihilatedMult { get; set; } = 0.25f;
+	public float ScavengeEvacuatedMult { get; set; } = 1.15f;
+	public float ScavengeDamagedBaseMult { get; set; } = 0.65f;
+	public float ScavengeDamagedStructScale { get; set; } = 0.55f;
+	public float ScavengeAmmoYieldMin { get; set; } = 0.15f;
+	public float ScavengeAmmoYieldMax { get; set; } = 0.55f;
+
+	// --- E. Economy & Player Permissions ---
+	public bool EnforceWarehouseOverflow { get; set; } = true;
+	public int DefaultStationWarehouseSize { get; set; } = 500;
+	public bool AllowPlayerFieldRepairs { get; set; } = true;
+	public bool AllowPlayerCraftRestores { get; set; } = true;
+	public bool AllowPlayerWharfOrders { get; set; } = true;
+	public bool AllowPlayerDispatches { get; set; } = true;
+	public bool AllowPlayerStamps { get; set; } = true;
+	public bool EnableIncomingDispatchPopups { get; set; } = true;
+}
+
+// 14. MULTI-CYCLE ENGINEERING WORK ORDER
+public class EngineeringWorkOrder
+{
+	public string Id { get; set; } = Guid.NewGuid().ToString("N").Substring(0, 8);
+	public string OrderType { get; set; } = "WharfOverhaul"; // CraftRestore, WharfOverhaul, WreckRebuild
+	public string FleetName { get; set; } = "";
+	public string ShipName { get; set; } = "";
+	public string StationName { get; set; } = "";
+	public string RelatedOwner { get; set; } = "";
+	public int CyclesRemaining { get; set; } = 1;
+	public int TotalCycles { get; set; } = 1;
+	public int Quantity { get; set; } = 1;
+	public bool TargetTenderPool { get; set; } = false;
+	public bool IncludeAmmoResupply { get; set; } = true;
+}
+
+// 15. MULTIPLAYER ENGINEERING ACTION REQUEST (2.4b)
+public class EngineeringActionRequest
+{
+	public string ActionType { get; set; } = "";
+	public string FleetName { get; set; } = "";
+	public string ShipName { get; set; } = "";
+	public string PartKey { get; set; } = "";
+	public string StationName { get; set; } = "";
+	public bool UseFleetCargo { get; set; } = false;
+	public bool TargetTenderPool { get; set; } = false;
+	public bool IncludeAmmoResupply { get; set; } = true;
+	public int Quantity { get; set; } = 1;
+
+	// GM override payload fields
+	public bool SetIsTender { get; set; } = false;
+	public bool SetIsVirtual { get; set; } = false;
+	public int SetShipRestoresAvail { get; set; } = -1;
+	public int SetShipRestoresCap { get; set; } = -1;
+	public int SetTenderRestoresAvail { get; set; } = -1;
+	public int SetTenderRestoresCap { get; set; } = -1;
+	public string SetCommander { get; set; } = null;
+	public string SetShipClass { get; set; } = null;
+	public string TargetFleetName { get; set; } = "";
+	public bool MoveEntireDetachment { get; set; } = false;
+}
+
+// 16. RULE-DRIVEN ENGINEERING & FIELD REPAIR CALCULATOR
+public static class EngineeringMath
+{
+	public static float GetDefaultScavengeMultiplier(string className)
+	{
+		if (string.IsNullOrWhiteSpace(className)) return 1.0f;
+		if (className.Contains("Battleship", StringComparison.OrdinalIgnoreCase)) return 2.4f;
+		if (className.Contains("Carrier", StringComparison.OrdinalIgnoreCase)) return 2.2f;
+		if (className.Contains("Cruiser", StringComparison.OrdinalIgnoreCase)) return 1.65f;
+		if (className.Contains("Destroyer", StringComparison.OrdinalIgnoreCase)) return 1.25f;
+		if (className.Contains("Frigate", StringComparison.OrdinalIgnoreCase)) return 0.9f;
+		if (className.Contains("Corvette", StringComparison.OrdinalIgnoreCase)) return 0.65f;
+		return 1.0f;
+	}
+
+	public static float GetEffectiveScavengeMultiplier(string className, List<ShipClassDef> classes)
+	{
+		if (classes != null && !string.IsNullOrWhiteSpace(className))
+		{
+			ShipClassDef def = classes.FirstOrDefault(c => c.ClassName != null && c.ClassName.Equals(className, StringComparison.OrdinalIgnoreCase));
+			if (def != null && def.ScavengeMultiplier > 0.01f)
+				return def.ScavengeMultiplier;
+		}
+		return GetDefaultScavengeMultiplier(className);
+	}
+
+	public static float GetShipFieldRepairTargetHP(ShipPartStatus part, CampaignRules rules)
+	{
+		rules ??= new CampaignRules();
+		float maxHp = part.EstimatedMaxHP > 0f ? part.EstimatedMaxHP : Math.Max(part.HP, 100f);
+		float func = part.FunctioningThreshold > 0f ? part.FunctioningThreshold : maxHp * 0.15f;
+		return Math.Clamp(func + maxHp * rules.ShipFieldRepairBonusPercent, func, maxHp);
+	}
+
+	public static float GetTenderFieldRepairTargetHP(ShipPartStatus part, CampaignRules rules)
+	{
+		rules ??= new CampaignRules();
+		float maxHp = part.EstimatedMaxHP > 0f ? part.EstimatedMaxHP : Math.Max(part.HP, 100f);
+		float func = part.FunctioningThreshold > 0f ? part.FunctioningThreshold : maxHp * 0.15f;
+		return Math.Clamp(maxHp * rules.TenderRepairCapPercent, func, maxHp);
+	}
+
+	public static (int components, int credits) CalculateWharfOverhaulCost(Ship ship, CampaignRules rules, bool includeAmmo)
+	{
+		rules ??= new CampaignRules();
+		if (ship == null) return (0, 0);
+
+		float basePts = Math.Max(1f, rules.RepairSizeScaleBasePoints);
+		float minScale = Math.Max(0.1f, rules.RepairSizeScaleMin);
+		float maxScale = Math.Max(minScale, rules.RepairSizeScaleMax);
+		int pts = ship.PointCost > 0 ? ship.PointCost : 500;
+		float sizeScale = Math.Clamp(pts / basePts, minScale, maxScale);
+		double roundStep = Math.Max(1.0, rules.CreditRoundingStep);
+
+		int destParts = ship.DamagedParts?.Count(p => p.Destroyed) ?? 0;
+		int dmgParts = (ship.DamagedParts?.Count ?? 0) - destParts;
+		bool hasDmg = destParts > 0 || dmgParts > 0 || ship.CrewLost > 0 || ship.DcRestoresConsumed > 0 ||
+					  (ship.MaxStructureHP > 0f && ship.StructureHP < ship.MaxStructureHP - 1f);
+
+		int repComp = 0;
+		int repCred = 0;
+		if (hasDmg)
+		{
+			double rawComp = (destParts * rules.RepairCompPerDestroyedPart +
+							  dmgParts * rules.RepairCompPerDamagedPart +
+							  ship.DcRestoresConsumed * rules.RepairCompPerDcRestore) * sizeScale;
+			double rawCred = (destParts * rules.RepairCreditsPerDestroyedPart +
+							  dmgParts * rules.RepairCreditsPerDamagedPart +
+							  ship.CrewLost * rules.RepairCreditsPerCrewLost) * sizeScale;
+			repComp = Math.Max(1, (int)Math.Ceiling(rawComp));
+			repCred = Math.Max((int)roundStep, (int)(Math.Ceiling(rawCred / roundStep) * roundStep));
+		}
+
+		int ammoComp = 0;
+		int ammoCred = 0;
+		if (includeAmmo && ship.MagazineStates != null)
+		{
+			double spentPoints = 0;
+			foreach (ShipMagazineStatus mag in ship.MagazineStates)
+			{
+				if (mag.Expended <= 0) continue;
+				CatalogMunition munDef = WarRoomCatalog.GetMunition(mag.MunitionKey);
+				if (munDef != null && munDef.PointCost > 0)
+					spentPoints += mag.Expended * munDef.PointsPerRound;
+				else if (mag.MunitionKey.Contains("$MODMIS$", StringComparison.OrdinalIgnoreCase))
+					spentPoints += mag.Expended * 2.0;
+				else if (mag.InitialQty >= 1000)
+					spentPoints += mag.Expended / 250.0;
+				else
+					spentPoints += mag.Expended / 25.0;
+			}
+			if (spentPoints > 0)
+			{
+				ammoComp = Math.Max(1, (int)Math.Ceiling(spentPoints * rules.ResupplyCompPerMunitionPoint));
+				ammoCred = Math.Max((int)roundStep, (int)(Math.Ceiling(spentPoints * rules.ResupplyCreditsPerMunitionPoint / roundStep) * roundStep));
+			}
+		}
+
+		return (repComp + ammoComp, repCred + ammoCred);
+	}
+
+	public static (int components, int credits) CalculateWreckRebuildCost(Ship ship, CampaignRules rules)
+	{
+		rules ??= new CampaignRules();
+		int pts = ship != null && ship.PointCost > 0 ? ship.PointCost : 500;
+		double roundStep = Math.Max(1.0, rules.CreditRoundingStep);
+
+		double rawComp = pts * rules.WreckRebuildCompPerShipPoint * rules.WreckRebuildCostPercent;
+		double rawCred = pts * rules.WreckRebuildCreditsPerShipPoint * rules.WreckRebuildCostPercent;
+
+		int comp = Math.Max(1, (int)Math.Ceiling(rawComp));
+		int cred = Math.Max((int)roundStep, (int)(Math.Ceiling(rawCred / roundStep) * roundStep));
+		return (comp, cred);
+	}
+
+	public static (int minerals, int components, int fuel) CalculateAlliedWreckSalvage(Ship ship, CampaignRules rules, List<ShipClassDef> classes)
+	{
+		rules ??= new CampaignRules();
+		int pts = ship != null && ship.PointCost > 0 ? ship.PointCost : 400;
+		double ptsFactor = pts / 100.0;
+		double classMult = GetEffectiveScavengeMultiplier(ship?.ShipClass, classes);
+		double structRatio = (ship != null && ship.MaxStructureHP > 0f)
+			? Math.Clamp(ship.StructureHP / ship.MaxStructureHP, 0.15f, 1f)
+			: 0.55;
+		double integ = rules.ScavengeDamagedBaseMult + rules.ScavengeDamagedStructScale * structRatio;
+
+		int min = Math.Max(10, (int)Math.Round(ptsFactor * rules.ScavengeMineralsPer100Pts * classMult * integ));
+		int comp = Math.Max(2, (int)Math.Round(ptsFactor * rules.ScavengeComponentsPer100Pts * classMult * integ * 0.85));
+		int fuel = Math.Max(5, (int)Math.Round(ptsFactor * rules.ScavengeFuelPer100Pts * classMult * integ * 0.70));
+		return (min, comp, fuel);
+	}
+
+	public static void RefreshShipDamageSummary(Ship ship)
+	{
+		if (ship == null) return;
+		if (ship.WreckStatus == "Wreck" || ship.WreckStatus == "Annihilated" || ship.WreckStatus == "Towed")
+			return;
+
+		int destr = ship.DamagedParts?.Count(p => p.Destroyed) ?? 0;
+		int total = ship.DamagedParts?.Count ?? 0;
+		int partial = total - destr;
+
+		if (total == 0 && ship.CrewLost == 0)
+		{
+			ship.DamageStatus = "Operational";
+			ship.WreckStatus = "Operational";
+			return;
+		}
+
+		List<string> bits = new List<string>();
+		if (destr > 0) bits.Add($"{destr} destr");
+		if (partial > 0) bits.Add($"{partial} dmg");
+		if (ship.CrewLost > 0) bits.Add($"-{ship.CrewLost} crew");
+		ship.DamageStatus = $"Damaged ({string.Join(", ", bits)})";
+		ship.WreckStatus = "Damaged";
+	}
+}
+
+// 17. BUREAUCRACY, OFFICIAL DISPATCHES & GALACTIC NEWS (2.4c — SETTING-AGNOSTIC)
+public class AsciiSealDef
+{
+	public string Id { get; set; } = Guid.NewGuid().ToString("N").Substring(0, 8);
+	public string Name { get; set; } = "Command Seal";
+	public string AllowedFaction { get; set; } = ""; // empty = any faction
+	public bool GmOnly { get; set; } = false;
+	public string AsciiArt { get; set; } = "";
+}
+
+public class StampDef
+{
+	public string Id { get; set; } = Guid.NewGuid().ToString("N").Substring(0, 8);
+	public string Label { get; set; } = "APPROVED";
+	public string SubText { get; set; } = "";
+	public string ColorHex { get; set; } = "#44dd88";
+	public string AllowedFaction { get; set; } = ""; // empty = any faction
+	public bool GmOnly { get; set; } = false;
+}
+
+public class AppliedStamp
+{
+	public string StampLabel { get; set; } = "";
+	public string SubText { get; set; } = "";
+	public string ColorHex { get; set; } = "#44dd88";
+	public string AppliedBy { get; set; } = "";
+	public int Cycle { get; set; } = 1;
+	public float AngleDegrees { get; set; } = -3.5f;
+}
+
+public class OfficialDispatch
+{
+	public string Id { get; set; } = "";
+	public string ParentId { get; set; } = "";
+	public int Cycle { get; set; } = 1;
+	public string TimestampUtc { get; set; } = "";
+	public string Title { get; set; } = "OFFICIAL COMMUNIQUÉ";
+	public string Classification { get; set; } = "UNCLASSIFIED";
+	public string SealId { get; set; } = "";
+	public string SealSnapshot { get; set; } = "";
+	public string SenderName { get; set; } = "";
+	public string SenderOrg { get; set; } = "";
+	public string RecipientText { get; set; } = "";
+	public string AccessScope { get; set; } = "All"; // All, GM Only, Faction:<Name>, Callsign:<Name>
+	public string AuthorCallsign { get; set; } = "";
+	public string Body { get; set; } = "";
+	public List<AppliedStamp> Stamps { get; set; } = new List<AppliedStamp>();
+}
+
+public class NewsOutletDef
+{
+	public string Id { get; set; } = Guid.NewGuid().ToString("N").Substring(0, 8);
+	public string Name { get; set; } = "Sector News Wire";
+	public string Tagline { get; set; } = "Main Broadcast";
+	public string AccentHex { get; set; } = "#55ccff";
+}
+
+public class NewsArticleItem
+{
+	public string OutletName { get; set; } = "Sector News Wire";
+	public string OutletTagline { get; set; } = "Main Broadcast";
+	public string AccentHex { get; set; } = "#55ccff";
+	public string Headline { get; set; } = "";
+	public string Body { get; set; } = "";
+}
+
+public class NewsIssue
+{
+	public string Id { get; set; } = "";
+	public int Cycle { get; set; } = 1;
+	public string TimestampUtc { get; set; } = "";
+	public string BannerHeader { get; set; } = "SECTOR NEWS NETWORK — BULLETIN";
+	public string AccessLabel { get; set; } = "All Channels";
+	public string AudienceScope { get; set; } = "All";
+	public bool IsBreaking { get; set; } = false;
+	public List<NewsArticleItem> Articles { get; set; } = new List<NewsArticleItem>();
+}
+
+public class BureaucracyRegistryPack
+{
+	public List<AsciiSealDef> Seals { get; set; } = new List<AsciiSealDef>();
+	public List<StampDef> Stamps { get; set; } = new List<StampDef>();
+	public List<NewsOutletDef> NewsOutlets { get; set; } = new List<NewsOutletDef>();
+}
+
+public class BureaucracyConfig
+{
+	public int NextDocumentSequence { get; set; } = 1;
+	public int NextNewsSequence { get; set; } = 1;
+	public bool DefaultsSeeded { get; set; } = false;
+	public List<AsciiSealDef> Seals { get; set; } = new List<AsciiSealDef>();
+	public List<StampDef> Stamps { get; set; } = new List<StampDef>();
+	public List<NewsOutletDef> NewsOutlets { get; set; } = new List<NewsOutletDef>();
+	public List<OfficialDispatch> Dispatches { get; set; } = new List<OfficialDispatch>();
+	public List<NewsIssue> NewsIssues { get; set; } = new List<NewsIssue>();
+
+	public void EnsureDefaults()
+	{
+		Seals ??= new List<AsciiSealDef>();
+		Stamps ??= new List<StampDef>();
+		NewsOutlets ??= new List<NewsOutletDef>();
+		Dispatches ??= new List<OfficialDispatch>();
+		NewsIssues ??= new List<NewsIssue>();
+
+		if (DefaultsSeeded) return;
+		DefaultsSeeded = true;
+
+		if (Seals.Count == 0)
+		{
+			Seals.Add(new AsciiSealDef
+			{
+				Id = "seal_hc",
+				Name = "High Command",
+				AsciiArt =
+					"▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓\n" +
+					"▓░░░░░▄█░░█▄░░░▄▄▄░░▓\n" +
+					"▓░░░░█░█░░█░█░█░░░█░▓\n" +
+					"▓░░░░█░████░█░█░░░░░▓\n" +
+					"▓░░░░█░█░░█░█░█░░░█░▓\n" +
+					"▓░░░░░▀█░░█▀░░░▀▀▀░░▓\n" +
+					"▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓"
+			});
+			Seals.Add(new AsciiSealDef
+			{
+				Id = "seal_fleet",
+				Name = "Fleet Operations",
+				AsciiArt =
+					"░░░░░░░░░░▲░░░░░░░░░░\n" +
+					"░░░░░░░░░▲█▲░░░░░░░░░\n" +
+					"░░░░░░░▲█████▲░░░░░░░\n" +
+					"░░░░░▲███░░░███▲░░░░░\n" +
+					"░░░▲███░░[FO]░░███▲░░\n" +
+					"░░░░░▀▀▀▀▀▀▀▀▀▀▀▀▀░░░"
+			});
+			Seals.Add(new AsciiSealDef
+			{
+				Id = "seal_diplo",
+				Name = "Diplomatic Corps",
+				AsciiArt =
+					"╔═══════════════════╗\n" +
+					"║  ░░░  [ D C ]  ░░░║\n" +
+					"║  ═══════╦═══════  ║\n" +
+					"║   OFF.  ║  CABLE  ║\n" +
+					"╚═══════════════════╝"
+			});
+		}
+
+		if (Stamps.Count == 0)
+		{
+			Stamps.Add(new StampDef { Id = "st_approved", Label = "APPROVED", SubText = "AUTHORIZED", ColorHex = "#44dd88" });
+			Stamps.Add(new StampDef { Id = "st_denied", Label = "DENIED", SubText = "REJECTED", ColorHex = "#ff5555" });
+			Stamps.Add(new StampDef { Id = "st_classified", Label = "CLASSIFIED", SubText = "EYES ONLY", ColorHex = "#ffbb33", GmOnly = true });
+			Stamps.Add(new StampDef { Id = "st_verified", Label = "VERIFIED", SubText = "LOGGED", ColorHex = "#55ccff" });
+			Stamps.Add(new StampDef { Id = "st_urgent", Label = "URGENT", SubText = "PRIORITY", ColorHex = "#ff8844" });
+			Stamps.Add(new StampDef { Id = "st_treaty", Label = "RATIFIED", SubText = "OFFICIAL SEAL", ColorHex = "#c888ff" });
+		}
+
+		if (NewsOutlets.Count == 0)
+		{
+			NewsOutlets.Add(new NewsOutletDef { Id = "out_snn", Name = "Sector News Wire", Tagline = "Primary Broadcast", AccentHex = "#55ccff" });
+			NewsOutlets.Add(new NewsOutletDef { Id = "out_cmd", Name = "Command Press Office", Tagline = "Official Communiqué", AccentHex = "#ffaa44" });
+			NewsOutlets.Add(new NewsOutletDef { Id = "out_trd", Name = "Trade & Freight Ticker", Tagline = "Commercial Bulletin", AccentHex = "#55ee88" });
+			NewsOutlets.Add(new NewsOutletDef { Id = "out_ind", Name = "Independent Dispatch", Tagline = "Regional Desk", AccentHex = "#d088ff" });
+		}
+	}
+
+	public static bool IsScopeVisibleTo(string scope, PlayerAccount account, bool isGm, string authorCallsign = "")
+	{
+		if (isGm) return true;
+		if (string.IsNullOrWhiteSpace(scope) || scope.Equals("All", StringComparison.OrdinalIgnoreCase))
+			return true;
+		if (account == null) return false;
+
+		if (!string.IsNullOrWhiteSpace(authorCallsign) &&
+			authorCallsign.Equals(account.Callsign, StringComparison.OrdinalIgnoreCase))
+			return true;
+
+		if (scope.Equals("GM Only", StringComparison.OrdinalIgnoreCase))
+			return false;
+
+		if (scope.StartsWith("Faction:", StringComparison.OrdinalIgnoreCase))
+		{
+			string fac = scope.Substring("Faction:".Length).Trim();
+			return !string.IsNullOrWhiteSpace(account.Faction) &&
+				   account.Faction.Trim().Equals(fac, StringComparison.OrdinalIgnoreCase);
+		}
+
+		if (scope.StartsWith("Callsign:", StringComparison.OrdinalIgnoreCase))
+		{
+			string cs = scope.Substring("Callsign:".Length).Trim();
+			return account.Callsign != null && account.Callsign.Trim().Equals(cs, StringComparison.OrdinalIgnoreCase);
+		}
+
+		return account.Callsign != null && account.Callsign.Trim().Equals(scope.Trim(), StringComparison.OrdinalIgnoreCase);
+	}
+}
+
+public class BureauActionRequest
+{
+	public string ActionType { get; set; } = ""; // SendDispatch, ApplyStamp, DeleteDispatch, PublishNews, DeleteNews, SaveRegistry
+	public string TargetId { get; set; } = "";
+	public string PayloadJson { get; set; } = "";
+}
+
+public class BureauEventPayload
+{
+	public string EventType { get; set; } = ""; // NewDispatch, StampApplied, NewsPublished, BreakingNews
+	public string TargetId { get; set; } = "";
+	public string Title { get; set; } = "";
+	public string Sender { get; set; } = "";
+	public string AudienceScope { get; set; } = "All";
+	public string AuthorCallsign { get; set; } = "";
+	public bool IsBreaking { get; set; } = false;
+	public string StampLabel { get; set; } = "";
+	public string StampColorHex { get; set; } = "#44dd88";
 }

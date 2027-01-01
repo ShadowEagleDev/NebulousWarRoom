@@ -21,6 +21,13 @@ public partial class DashboardUI : Control
 	private Button _saveBtn;
 	private Button _loadBtn;
 	private Button _settingsBtn;
+	private Button _rulesBtn;
+	private CampaignRulesModal _rulesModal;
+	private FleetEngineeringModal _engineeringModal;
+	private UnknownClassResolverModal _unknownClassModal;
+	private Button _bureauBtn;
+	private BureauModal _bureauModal;
+	private BureauAlertOverlay _bureauOverlay;
 	private Button _transferBtn;
 	private Button _tradesBtn;
 	private Button _startBattleBtn;
@@ -262,6 +269,31 @@ public partial class DashboardUI : Control
 	{
 		Node topBar = _cycleLabel.GetParent();
 
+		_rulesBtn = new Button
+		{
+			Name = "RulesBtn",
+			Text = "Campaign Rules"
+		};
+		_rulesBtn.Pressed += () =>
+		{
+			bool isGm = NetworkManager.Instance == null || NetworkManager.Instance.IsGameMaster;
+			_rulesModal?.OpenModal(_activeLedger.Rules, isGm);
+		};
+		topBar.AddChild(_rulesBtn);
+
+		_bureauBtn = new Button
+		{
+			Name = "BureauBtn",
+			Text = "Bureau"
+		};
+		_bureauBtn.Pressed += () =>
+		{
+			bool isGm = NetworkManager.Instance == null || NetworkManager.Instance.IsGameMaster;
+			_bureauModal?.OpenModal(_activeLedger, NetworkManager.Instance?.LocalAccount, isGm);
+			UpdateBureauBadge();
+		};
+		topBar.AddChild(_bureauBtn);
+
 		_startBattleBtn = new Button
 		{
 			Name = "StartBattleBtn",
@@ -288,6 +320,17 @@ public partial class DashboardUI : Control
 		_commsBtn.Pressed += OnCommsPressed;
 		topBar.AddChild(_commsBtn);
 
+		// Compact labels with full tooltips so everything stays on one clean row at 1600px
+		if (_saveBtn != null) { _saveBtn.Text = "Save"; _saveBtn.TooltipText = "Save Campaign (.cpgn)"; }
+		if (_loadBtn != null) { _loadBtn.Text = "Load"; _loadBtn.TooltipText = "Load Campaign (.cpgn)"; }
+		if (_settingsBtn != null) { _settingsBtn.Text = "Ship Classes"; _settingsBtn.TooltipText = "Configure Ship Classes & Cargo Limits"; }
+		if (_transferBtn != null) { _transferBtn.Text = "Logistics"; _transferBtn.TooltipText = "Logistics Transfer & Trade Requests"; }
+		if (_rulesBtn != null) { _rulesBtn.Text = "Rules"; _rulesBtn.TooltipText = "Campaign Rules & Balance Config"; }
+		if (_bureauBtn != null) { _bureauBtn.Text = "Bureau"; _bureauBtn.TooltipText = "Official Dispatches, Rubber Stamps & Galactic News"; }
+		if (_commsBtn != null) { _commsBtn.Text = "Comms"; _commsBtn.TooltipText = "Multiplayer Server & Commander Accounts"; }
+
+		ConvertTopBarToWrappingFlow(topBar);
+
 		Node statusBar = _rpLabel.GetParent();
 		_roleBadgeLabel = new Godot.Label
 		{
@@ -296,6 +339,33 @@ public partial class DashboardUI : Control
 			HorizontalAlignment = HorizontalAlignment.Right
 		};
 		statusBar.AddChild(_roleBadgeLabel);
+	}
+
+	private static void ConvertTopBarToWrappingFlow(Node oldTopBar)
+	{
+		Node parent = oldTopBar?.GetParent();
+		if (parent == null) return;
+
+		int idx = oldTopBar.GetIndex();
+		HFlowContainer flow = new HFlowContainer
+		{
+			Name = "TopToolbarFlow",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill
+		};
+		flow.AddThemeConstantOverride("h_separation", 6);
+		flow.AddThemeConstantOverride("v_separation", 6);
+
+		// Move all toolbar controls into the wrapping flow container
+		foreach (Node child in oldTopBar.GetChildren())
+		{
+			oldTopBar.RemoveChild(child);
+			flow.AddChild(child);
+		}
+
+		parent.AddChild(flow);
+		parent.MoveChild(flow, idx);
+		parent.RemoveChild(oldTopBar);
+		oldTopBar.QueueFree();
 	}
 
 	private void SetupMultiplayerUI()
@@ -363,6 +433,111 @@ public partial class DashboardUI : Control
 
 		_tradeReviewModal = new TradeReviewModal();
 		sceneRoot.AddChild(_tradeReviewModal);
+
+		_rulesModal = new CampaignRulesModal();
+		_rulesModal.OnRulesSaved += (updatedRules) =>
+		{
+			SaveUndoSnapshot();
+			_activeLedger.Rules = updatedRules;
+			_historyLog.AppendText("[color=#55ddff]Updated Campaign Rules configuration.[/color]\n");
+			WarRoomUX.PlayConfirmFeedback();
+			SyncAndRefresh();
+		};
+		sceneRoot.AddChild(_rulesModal);
+
+		_engineeringModal = new FleetEngineeringModal();
+		sceneRoot.AddChild(_engineeringModal);
+
+		_unknownClassModal = new UnknownClassResolverModal();
+		sceneRoot.AddChild(_unknownClassModal);
+
+		UnknownClassResolverModal.RequestResolve = (ships, onDone) =>
+		{
+			if (ships == null || ships.Count == 0)
+			{
+				onDone?.Invoke();
+				return;
+			}
+			_unknownClassModal?.OpenIfNeeded(ships, _activeLedger, (addedClasses, reassignedCount) =>
+			{
+				if (addedClasses > 0 || reassignedCount > 0)
+				{
+					_historyLog.AppendText($"[color=#55ddff]- Resolved imported ship classes ({addedClasses} added to ruleset, {reassignedCount} reassigned).[/color]\n");
+					SyncAndRefresh();
+				}
+				onDone?.Invoke();
+			});
+		};
+
+		FleetEngineeringModal.RequestOpen = (fleet, canOperate) =>
+		{
+			bool isGm = NetworkManager.Instance == null || NetworkManager.Instance.IsGameMaster;
+			_engineeringModal?.OpenModal(fleet, _activeLedger, isGm, canOperate);
+		};
+
+		NetworkManager.Instance.OnEngineeringRequestReceived += HandleEngineeringActionRequest;
+		NetworkManager.Instance.OnEngineeringFeedback += (ok, msg) =>
+		{
+			_engineeringModal?.ShowFeedback(msg, ok);
+			_engineeringModal?.RefreshIfOpen(_activeLedger);
+			if (ok) WarRoomUX.PlayConfirmFeedback();
+			else WarRoomUX.PlayAlertFeedback();
+		};
+
+		_bureauModal = new BureauModal();
+		_bureauModal.OnUnreadChanged += UpdateBureauBadge;
+		sceneRoot.AddChild(_bureauModal);
+
+		_bureauOverlay = new BureauAlertOverlay();
+		_bureauOverlay.OnOpenDispatchRequested += (docId) =>
+		{
+			bool isGm = NetworkManager.Instance == null || NetworkManager.Instance.IsGameMaster;
+			_bureauModal?.OpenModal(_activeLedger, NetworkManager.Instance?.LocalAccount, isGm, tabIndex: 0, focusId: docId);
+			UpdateBureauBadge();
+		};
+		_bureauOverlay.OnOpenNewsRequested += (newsId) =>
+		{
+			bool isGm = NetworkManager.Instance == null || NetworkManager.Instance.IsGameMaster;
+			_bureauModal?.OpenModal(_activeLedger, NetworkManager.Instance?.LocalAccount, isGm, tabIndex: 1, focusId: newsId);
+			UpdateBureauBadge();
+		};
+		sceneRoot.AddChild(_bureauOverlay);
+
+		NetworkManager.Instance.OnBureauRequestReceived += HandleBureauActionRequest;
+		NetworkManager.Instance.OnBureauFeedback += (ok, msg, createdId) =>
+		{
+			_bureauModal?.ShowFeedback(ok, msg);
+			RefreshBureauState();
+			if (ok)
+			{
+				if (!string.IsNullOrEmpty(createdId) && (createdId.StartsWith("DOC-") || createdId.StartsWith("NEWS-")))
+					_bureauOverlay?.ShowMessageSent(createdId, msg, isNews: createdId.StartsWith("NEWS-"));
+				else if (createdId.StartsWith("STAMP:"))
+				{
+					WarRoomUX.PlayStampSlam();
+					_bureauModal?.NotifyStampApplied(createdId.Substring("STAMP:".Length));
+				}
+				else
+					WarRoomUX.PlayConfirmFeedback();
+			}
+			else
+			{
+				WarRoomUX.PlayAlertFeedback();
+			}
+		};
+		NetworkManager.Instance.OnBureauEventReceived += (ev) =>
+		{
+			RefreshBureauState();
+			if (ev.EventType == "StampApplied")
+				_bureauModal?.NotifyStampApplied(ev.TargetId);
+
+			bool popupsOn = _activeLedger?.Rules?.EnableIncomingDispatchPopups ?? true;
+			if (popupsOn)
+				_bureauOverlay?.ShowIncomingEvent(ev);
+		};
+		NetworkManager.Instance.OnLedgerReceived += (_) => CallDeferred(nameof(RefreshBureauState));
+		NetworkManager.Instance.OnSessionChanged += () => CallDeferred(nameof(RefreshBureauState));
+
 		_battleOverlay = new BattleResolverOverlay
 		{
 			LedgerProvider = () => _activeLedger
@@ -506,7 +681,7 @@ public partial class DashboardUI : Control
 		}
 		else
 		{
-			_commsBtn.Text = "Comms / Accounts";
+			_commsBtn.Text = "Comms";
 			_roleBadgeLabel.Text = "GAME MASTER [OFFLINE]";
 			_roleBadgeLabel.AddThemeColorOverride("font_color", new Color(0.7f, 0.78f, 0.88f));
 		}
@@ -667,7 +842,8 @@ public partial class DashboardUI : Control
 
 		SaveUndoSnapshot();
 		Station newStation = new Station { Name = newName };
-		newStation.Modules.Add(new Module { Name = "Basic Cargo Hold", ModuleType = "Warehouse", WarehouseSize = 500 });
+		int startCap = Math.Max(0, _activeLedger.Rules?.DefaultStationWarehouseSize ?? 500);
+		newStation.Modules.Add(new Module { Name = "Basic Cargo Hold", ModuleType = "Warehouse", WarehouseSize = startCap });
 		_activeLedger.Stations.Add(newStation);
 
 		_stationNameInput.Text = "";
@@ -697,6 +873,8 @@ public partial class DashboardUI : Control
 		_historyLog.AppendText($"[color=#55ee88]{logSummary}[/color]\n");
 		WarRoomUX.PlayResearchFeedback();
 		SyncAndRefresh();
+
+		UnknownClassResolverModal.RequestResolve?.Invoke(importedFleet.Ships, null);
 	}
 
 	public bool TryBillDrydockService(string stationName, int compCost, int creditCost, string shipName, string actionLabel, out string message)
@@ -788,6 +966,603 @@ public partial class DashboardUI : Control
 		return matched;
 	}
 
+	private void HandleEngineeringActionRequest(long senderPeerId, EngineeringActionRequest req)
+	{
+		bool isGmCall = senderPeerId <= 0;
+		CampaignRules rules = _activeLedger.Rules ?? new CampaignRules();
+
+		void Reply(bool ok, string msg)
+		{
+			if (ok)
+			{
+				_historyLog.AppendText($"[color=#55ee88]- {msg}[/color]\n");
+				SyncAndRefresh();
+			}
+			NetworkManager.Instance?.SendEngineeringFeedback(senderPeerId, ok, msg);
+		}
+
+		Fleet fleet = _activeLedger.Fleets.FirstOrDefault(f => f.Name == req.FleetName);
+		Ship ship = fleet?.Ships.FirstOrDefault(s => s.Name == req.ShipName);
+		if (fleet == null || ship == null)
+		{
+			Reply(false, "Target fleet or vessel no longer exists in Campaign Ledger.");
+			return;
+		}
+
+		switch (req.ActionType)
+		{
+			case "ShipFieldRepair":
+			{
+				if (!isGmCall && !rules.AllowPlayerFieldRepairs) { Reply(false, "High Command has disabled Commander field repairs."); return; }
+				if (ship.FieldRestoresAvailable <= 0) { Reply(false, $"{ship.Name} has no Ship Restores remaining."); return; }
+				ShipPartStatus part = ship.DamagedParts?.FirstOrDefault(p => p.PartKey == req.PartKey);
+				if (part == null) { Reply(false, "Selected part is no longer damaged."); return; }
+
+				float targetHp = EngineeringMath.GetShipFieldRepairTargetHP(part, rules);
+				if (!part.Destroyed && part.HP >= targetHp - 0.5f) { Reply(false, $"{part.DisplayName} is already at or above ship field-repair cap."); return; }
+
+				SaveUndoSnapshot();
+				ship.FieldRestoresAvailable--;
+				ship.DcRestoresConsumed = Math.Max(0, ship.FieldRestoresCapacity - ship.FieldRestoresAvailable);
+				float maxHp = part.EstimatedMaxHP > 0f ? part.EstimatedMaxHP : targetHp;
+				part.Destroyed = false;
+				part.HP = targetHp;
+				part.RepairFloor = Math.Max(0f, targetHp - maxHp * rules.NebulousRepairBoundPercent);
+				part.NeedsXmlPatch = true;
+				ship.PendingXmlSyncRestores = true;
+				EngineeringMath.RefreshShipDamageSummary(ship);
+
+				Reply(true, $"{ship.Name} field-repaired {part.DisplayName} to {targetHp:0}/{maxHp:0} HP (Restores left: {ship.FieldRestoresAvailable}).");
+				break;
+			}
+
+			case "TenderFieldRepair":
+			{
+				if (!isGmCall && !rules.AllowPlayerFieldRepairs) { Reply(false, "High Command has disabled Commander field repairs."); return; }
+				Ship tender = fleet.Ships.FirstOrDefault(s =>
+					s.IsReplenishmentVessel && s.TenderRestorePool > 0 &&
+					s.WreckStatus != "Wreck" && s.WreckStatus != "Annihilated" && s.WreckStatus != "Towed");
+				if (tender == null) { Reply(false, "No operational Replenishment Vessel with available Restores in this fleet."); return; }
+
+				ShipPartStatus part = ship.DamagedParts?.FirstOrDefault(p => p.PartKey == req.PartKey);
+				if (part == null) { Reply(false, "Selected part is no longer damaged."); return; }
+
+				float targetHp = EngineeringMath.GetTenderFieldRepairTargetHP(part, rules);
+				if (!part.Destroyed && part.HP >= targetHp - 0.5f) { Reply(false, $"{part.DisplayName} is already at or above Tender repair cap."); return; }
+
+				SaveUndoSnapshot();
+				tender.TenderRestorePool--;
+				float maxHp = part.EstimatedMaxHP > 0f ? part.EstimatedMaxHP : targetHp;
+				part.Destroyed = false;
+				part.HP = targetHp;
+				part.RepairFloor = (targetHp >= maxHp - 0.05f) ? maxHp : Math.Max(0f, targetHp - maxHp * rules.NebulousRepairBoundPercent);
+				part.NeedsXmlPatch = true;
+				EngineeringMath.RefreshShipDamageSummary(ship);
+
+				Reply(true, $"{tender.Name} tender-repaired {ship.Name}'s {part.DisplayName} to {targetHp:0}/{maxHp:0} HP (Tender Restores: {tender.TenderRestorePool}).");
+				break;
+			}
+
+			case "CraftRestore":
+			{
+				if (!isGmCall && !rules.AllowPlayerCraftRestores) { Reply(false, "High Command has disabled Commander Restore crafting."); return; }
+				int qty = Math.Clamp(req.Quantity, 1, 20);
+				int compCost = rules.RestoreCraftComponents * qty;
+				int credCost = rules.RestoreCraftCredits * qty;
+
+				if (_activeLedger.GlobalCredits < credCost) { Reply(false, $"Insufficient Global Credits (need {credCost} Cr)."); return; }
+
+				Station payStation = null;
+				if (req.UseFleetCargo)
+				{
+					if (fleet.TotalComponents < compCost) { Reply(false, $"{fleet.Name} cargo lacks Components (need {compCost}, have {fleet.TotalComponents})."); return; }
+				}
+				else
+				{
+					payStation = _activeLedger.Stations.FirstOrDefault(s => s.Name == req.StationName);
+					if (payStation == null || payStation.StoredComponents < compCost)
+					{
+						Reply(false, $"Station '{req.StationName}' lacks Components (need {compCost}).");
+						return;
+					}
+				}
+
+				SaveUndoSnapshot();
+				_activeLedger.GlobalCredits -= credCost;
+				if (req.UseFleetCargo)
+				{
+					int rem = compCost;
+					foreach (Ship cargoShip in fleet.Ships)
+					{
+						if (rem <= 0) break;
+						int take = Math.Min(rem, cargoShip.Components);
+						cargoShip.Components -= take;
+						rem -= take;
+					}
+				}
+				else
+				{
+					payStation.StoredComponents -= compCost;
+				}
+
+				EngineeringWorkOrder order = new EngineeringWorkOrder
+				{
+					OrderType = "CraftRestore",
+					FleetName = fleet.Name,
+					ShipName = ship.Name,
+					StationName = req.UseFleetCargo ? fleet.Name : payStation.Name,
+					RelatedOwner = fleet.Owner,
+					CyclesRemaining = rules.RestoreCraftCycles,
+					TotalCycles = rules.RestoreCraftCycles,
+					Quantity = qty,
+					TargetTenderPool = req.TargetTenderPool
+				};
+
+				if (rules.RestoreCraftCycles <= 0)
+				{
+					string doneMsg = _activeLedger.CompleteWorkOrder(order);
+					Reply(true, doneMsg);
+				}
+				else
+				{
+					_activeLedger.ActiveWorkOrders.Add(order);
+					Reply(true, $"Queued +{qty} Restore(s) for {ship.Name} ({compCost} Comp, {credCost} Cr — ready in {rules.RestoreCraftCycles} cycle(s)).");
+				}
+				break;
+			}
+
+			case "WharfOverhaul":
+			{
+				if (!isGmCall && !rules.AllowPlayerWharfOrders) { Reply(false, "High Command has disabled Commander Wharf orders."); return; }
+				Station st = _activeLedger.Stations.FirstOrDefault(s => s.Name == req.StationName);
+				if (st == null) { Reply(false, "Selected Wharf station not found."); return; }
+				bool hasWharf = st.Modules != null && st.Modules.Any(m => m.ModuleType != null && m.ModuleType.Equals("Wharf", StringComparison.OrdinalIgnoreCase));
+				if (rules.RequireWharfModule && !hasWharf) { Reply(false, $"{st.Name} does not have a Wharf module."); return; }
+
+				var (compCost, credCost) = EngineeringMath.CalculateWharfOverhaulCost(ship, rules, req.IncludeAmmoResupply);
+				if (st.StoredComponents < compCost) { Reply(false, $"{st.Name} lacks Components (need {compCost}, have {st.StoredComponents})."); return; }
+				if (_activeLedger.GlobalCredits < credCost) { Reply(false, $"Insufficient Global Credits (need {credCost} Cr)."); return; }
+
+				SaveUndoSnapshot();
+				st.StoredComponents -= compCost;
+				_activeLedger.GlobalCredits -= credCost;
+
+				EngineeringWorkOrder order = new EngineeringWorkOrder
+				{
+					OrderType = "WharfOverhaul",
+					FleetName = fleet.Name,
+					ShipName = ship.Name,
+					StationName = st.Name,
+					RelatedOwner = fleet.Owner,
+					CyclesRemaining = rules.WharfOverhaulCycles,
+					TotalCycles = rules.WharfOverhaulCycles,
+					IncludeAmmoResupply = req.IncludeAmmoResupply
+				};
+
+				if (rules.WharfOverhaulCycles <= 0)
+					Reply(true, _activeLedger.CompleteWorkOrder(order));
+				else
+				{
+					_activeLedger.ActiveWorkOrders.Add(order);
+					Reply(true, $"Booked Wharf overhaul for {ship.Name} at {st.Name} ({compCost} Comp, {credCost} Cr — {rules.WharfOverhaulCycles} cycle(s)).");
+				}
+				break;
+			}
+
+			case "ToggleTowWreck":
+			{
+				if (ship.WreckStatus == "Annihilated") { Reply(false, "Annihilated hulls cannot be towed."); return; }
+				if (ship.WreckStatus != "Wreck" && ship.WreckStatus != "Towed") { Reply(false, "Only dead wrecks can be towed."); return; }
+
+				SaveUndoSnapshot();
+				fleet.TowedWreckNames ??= new List<string>();
+				if (ship.WreckStatus == "Towed")
+				{
+					ship.WreckStatus = "Wreck";
+					fleet.TowedWreckNames.RemoveAll(n => n.Equals(ship.Name, StringComparison.OrdinalIgnoreCase));
+					Reply(true, $"{fleet.Name} released tow lines on {ship.Name}.");
+				}
+				else
+				{
+					ship.WreckStatus = "Towed";
+					ship.PendingXmlRemoveFromSave = true;
+					if (!fleet.TowedWreckNames.Any(n => n.Equals(ship.Name, StringComparison.OrdinalIgnoreCase)))
+						fleet.TowedWreckNames.Add(ship.Name);
+					Reply(true, $"{fleet.Name} attached tow lines to wreck '{ship.Name}'.");
+				}
+				break;
+			}
+
+			case "SalvageAlliedWreck":
+			{
+				if (ship.WreckStatus == "Annihilated") { Reply(false, "Annihilated hulls cannot be salvaged."); return; }
+				var (sMin, sComp, sFuel) = EngineeringMath.CalculateAlliedWreckSalvage(ship, rules, _activeLedger.ShipClasses);
+
+				SaveUndoSnapshot();
+				if (!string.IsNullOrWhiteSpace(ship.LastXmlShipKey))
+				{
+					_activeLedger.RemovedXmlShipKeys ??= new List<string>();
+					_activeLedger.RemovedXmlShipKeys.Add(ship.LastXmlShipKey);
+				}
+
+				fleet.Ships.Remove(ship);
+				fleet.TowedWreckNames?.RemoveAll(n => n.Equals(ship.Name, StringComparison.OrdinalIgnoreCase));
+
+				if (fleet.Ships.Count > 0)
+				{
+					fleet.Ships[0].Minerals += sMin;
+					fleet.Ships[0].Components += sComp;
+					fleet.Ships[0].Fuel += sFuel;
+				}
+				else if (_activeLedger.Stations.Count > 0)
+				{
+					_activeLedger.Stations[0].StoredMinerals += sMin;
+					_activeLedger.Stations[0].StoredComponents += sComp;
+					_activeLedger.Stations[0].StoredFuel += sFuel;
+				}
+
+				Reply(true, $"Salvaged allied wreck '{ship.Name}' (+M:{sMin}, C:{sComp}, F:{sFuel}).");
+				break;
+			}
+
+			case "RebuildWreck":
+			{
+				if (!isGmCall && !rules.AllowPlayerWharfOrders) { Reply(false, "High Command has disabled Commander Wharf orders."); return; }
+				if (ship.WreckStatus == "Annihilated") { Reply(false, "Annihilated hulls cannot be rebuilt."); return; }
+
+				Station st = _activeLedger.Stations.FirstOrDefault(s => s.Name == req.StationName);
+				if (st == null) { Reply(false, "Selected Wharf station not found."); return; }
+				bool hasWharf = st.Modules != null && st.Modules.Any(m => m.ModuleType != null && m.ModuleType.Equals("Wharf", StringComparison.OrdinalIgnoreCase));
+				if (rules.RequireWharfModule && !hasWharf) { Reply(false, $"{st.Name} does not have a Wharf module."); return; }
+
+				var (compCost, credCost) = EngineeringMath.CalculateWreckRebuildCost(ship, rules);
+				if (st.StoredComponents < compCost) { Reply(false, $"{st.Name} lacks Components (need {compCost}, have {st.StoredComponents})."); return; }
+				if (_activeLedger.GlobalCredits < credCost) { Reply(false, $"Insufficient Global Credits (need {credCost} Cr)."); return; }
+
+				SaveUndoSnapshot();
+				st.StoredComponents -= compCost;
+				_activeLedger.GlobalCredits -= credCost;
+
+				EngineeringWorkOrder order = new EngineeringWorkOrder
+				{
+					OrderType = "WreckRebuild",
+					FleetName = fleet.Name,
+					ShipName = ship.Name,
+					StationName = st.Name,
+					RelatedOwner = fleet.Owner,
+					CyclesRemaining = rules.WreckRebuildCycles,
+					TotalCycles = rules.WreckRebuildCycles,
+					IncludeAmmoResupply = true
+				};
+
+				if (rules.WreckRebuildCycles <= 0)
+					Reply(true, _activeLedger.CompleteWorkOrder(order));
+				else
+				{
+					_activeLedger.ActiveWorkOrders.Add(order);
+					Reply(true, $"Started Wharf rebuild of wreck '{ship.Name}' at {st.Name} ({compCost} Comp, {credCost} Cr — {rules.WreckRebuildCycles} cycle(s)).");
+				}
+				break;
+			}
+
+			case "WriteOffShip":
+			{
+				SaveUndoSnapshot();
+				if (!string.IsNullOrWhiteSpace(ship.LastXmlShipKey))
+				{
+					_activeLedger.RemovedXmlShipKeys ??= new List<string>();
+					_activeLedger.RemovedXmlShipKeys.Add(ship.LastXmlShipKey);
+				}
+				fleet.Ships.Remove(ship);
+				fleet.TowedWreckNames?.RemoveAll(n => n.Equals(ship.Name, StringComparison.OrdinalIgnoreCase));
+				Reply(true, $"Written off '{ship.Name}' from {fleet.Name} roster.");
+				break;
+			}
+
+			case "GmFixPart":
+			{
+				if (!isGmCall) { Reply(false, "GM authorization required."); return; }
+				ShipPartStatus part = ship.DamagedParts?.FirstOrDefault(p => p.PartKey == req.PartKey);
+				if (part == null) { Reply(false, "Part not found."); return; }
+
+				SaveUndoSnapshot();
+				float maxHp = part.EstimatedMaxHP > 0f ? part.EstimatedMaxHP : Math.Max(part.HP, 100f);
+				part.Destroyed = false;
+				part.HP = maxHp;
+				part.RepairFloor = maxHp;
+				part.NeedsXmlPatch = true;
+				EngineeringMath.RefreshShipDamageSummary(ship);
+				Reply(true, $"GM restored {ship.Name}'s {part.DisplayName} to 100% ({maxHp:0} HP).");
+				break;
+			}
+
+			case "GmInstantOverhaul":
+			{
+				if (!isGmCall) { Reply(false, "GM authorization required."); return; }
+				SaveUndoSnapshot();
+				EngineeringWorkOrder instant = new EngineeringWorkOrder
+				{
+					OrderType = "WharfOverhaul",
+					FleetName = fleet.Name,
+					ShipName = ship.Name,
+					StationName = "High Command Override",
+					IncludeAmmoResupply = req.IncludeAmmoResupply
+				};
+				Reply(true, _activeLedger.CompleteWorkOrder(instant));
+				break;
+			}
+
+			case "GmUpdateShipEngineering":
+			{
+				if (!isGmCall) { Reply(false, "GM authorization required."); return; }
+				SaveUndoSnapshot();
+				ship.IsReplenishmentVessel = req.SetIsTender;
+				ship.IsVirtualOffMap = req.SetIsVirtual;
+				if (req.SetCommander != null) ship.Commander = req.SetCommander.Trim();
+				if (req.SetShipRestoresCap >= 0) ship.FieldRestoresCapacity = req.SetShipRestoresCap;
+				if (req.SetShipRestoresAvail >= 0) ship.FieldRestoresAvailable = Math.Clamp(req.SetShipRestoresAvail, 0, Math.Max(ship.FieldRestoresCapacity, req.SetShipRestoresAvail));
+				ship.DcRestoresConsumed = Math.Max(0, ship.FieldRestoresCapacity - ship.FieldRestoresAvailable);
+				ship.PendingXmlSyncRestores = true;
+				if (req.SetTenderRestoresCap >= 0) ship.TenderRestoreCapacity = req.SetTenderRestoresCap;
+				if (req.SetTenderRestoresAvail >= 0) ship.TenderRestorePool = Math.Max(0, req.SetTenderRestoresAvail);
+				Reply(true, $"GM updated engineering/tender config for {ship.Name}.");
+				break;
+			}
+
+			case "TransferShipToFleet":
+			{
+				if (!isGmCall) { Reply(false, "GM authorization required to reassign vessels between Campaign Fleets."); return; }
+				string destName = (req.TargetFleetName ?? "").Trim();
+				if (string.IsNullOrWhiteSpace(destName) || destName.Equals(fleet.Name, StringComparison.OrdinalIgnoreCase))
+				{
+					Reply(false, "Choose a different destination Campaign Fleet name.");
+					return;
+				}
+
+				List<Ship> toMove = req.MoveEntireDetachment && !string.IsNullOrWhiteSpace(ship.SourceFleetName)
+					? fleet.Ships.Where(s => s.SourceFleetName != null && s.SourceFleetName.Equals(ship.SourceFleetName, StringComparison.OrdinalIgnoreCase)).ToList()
+					: new List<Ship> { ship };
+
+				if (toMove.Count == 0) { Reply(false, "No matching ships to transfer."); return; }
+
+				SaveUndoSnapshot();
+				Fleet destFleet = _activeLedger.Fleets.FirstOrDefault(f => f.Name.Equals(destName, StringComparison.OrdinalIgnoreCase));
+				bool createdNew = false;
+				if (destFleet == null)
+				{
+					destFleet = new Fleet { Name = destName, Owner = fleet.Owner };
+					_activeLedger.Fleets.Add(destFleet);
+					createdNew = true;
+				}
+
+				destFleet.TowedWreckNames ??= new List<string>();
+				foreach (Ship mv in toMove)
+				{
+					fleet.Ships.Remove(mv);
+					destFleet.Ships.Add(mv);
+					if (fleet.TowedWreckNames != null && fleet.TowedWreckNames.RemoveAll(n => n.Equals(mv.Name, StringComparison.OrdinalIgnoreCase)) > 0)
+					{
+						if (!destFleet.TowedWreckNames.Any(n => n.Equals(mv.Name, StringComparison.OrdinalIgnoreCase)))
+							destFleet.TowedWreckNames.Add(mv.Name);
+					}
+				}
+
+				string suffix = createdNew ? " (new Campaign Fleet created)" : "";
+				Reply(true, $"Transferred {toMove.Count} ship(s) from '{fleet.Name}' to '{destFleet.Name}'{suffix}.");
+				break;
+			}
+		}
+	}
+
+	private void RefreshBureauState()
+	{
+		bool isGm = NetworkManager.Instance == null || NetworkManager.Instance.IsGameMaster;
+		_bureauModal?.SyncContext(_activeLedger, NetworkManager.Instance?.LocalAccount, isGm);
+		UpdateBureauBadge();
+	}
+
+	private void UpdateBureauBadge()
+	{
+		if (_bureauBtn == null || _bureauModal == null || _activeLedger == null) return;
+		bool isGm = NetworkManager.Instance == null || NetworkManager.Instance.IsGameMaster;
+		int unread = _bureauModal.GetUnreadCount(_activeLedger, NetworkManager.Instance?.LocalAccount, isGm);
+		_bureauBtn.Text = unread > 0 ? $"Bureau ({unread})" : "Bureau";
+		if (unread > 0)
+			_bureauBtn.AddThemeColorOverride("font_color", new Color(1f, 0.84f, 0.34f));
+		else
+			_bureauBtn.RemoveThemeColorOverride("font_color");
+	}
+
+	private void HandleBureauActionRequest(long senderPeerId, BureauActionRequest req)
+	{
+		bool isGmCall = senderPeerId <= 0;
+		CampaignRules rules = _activeLedger.Rules ?? new CampaignRules();
+		_activeLedger.Bureaucracy ??= new BureaucracyConfig();
+		_activeLedger.Bureaucracy.EnsureDefaults();
+		BureaucracyConfig bc = _activeLedger.Bureaucracy;
+
+		PlayerAccount senderAcc = isGmCall
+			? (NetworkManager.Instance?.LocalAccount ?? new PlayerAccount { Callsign = "Game Master", RankTitle = "High Command", Faction = "High Command" })
+			: (NetworkManager.Instance != null && NetworkManager.Instance.ConnectedPlayers.TryGetValue(senderPeerId, out PlayerAccount a) ? a : null);
+
+		if (!isGmCall && senderAcc == null)
+		{
+			NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "Unauthenticated sender.");
+			return;
+		}
+
+		switch (req.ActionType)
+		{
+			case "SendDispatch":
+			{
+				if (!isGmCall && !rules.AllowPlayerDispatches)
+				{
+					NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "Commanders are not permitted to send dispatches.");
+					return;
+				}
+				OfficialDispatch doc = JsonSerializer.Deserialize<OfficialDispatch>(req.PayloadJson ?? "");
+				if (doc == null || string.IsNullOrWhiteSpace(doc.Title))
+				{
+					NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "Invalid dispatch payload.");
+					return;
+				}
+
+				SaveUndoSnapshot();
+				doc.Id = $"DOC-{_activeLedger.CurrentCycle:D3}-{bc.NextDocumentSequence++:D3}";
+				doc.Cycle = _activeLedger.CurrentCycle;
+				doc.TimestampUtc = DateTime.UtcNow.ToString("O");
+				doc.AuthorCallsign = senderAcc.Callsign;
+				doc.Stamps ??= new List<AppliedStamp>();
+				bc.Dispatches.Add(doc);
+
+				_historyLog.AppendText($"[color=#78ccff]- Dispatch {doc.Id} transmitted: \"{doc.Title}\" ({doc.SenderName} → {doc.RecipientText})[/color]\n");
+				SyncAndRefresh();
+				NetworkManager.Instance?.SendBureauFeedback(senderPeerId, true, doc.Title, doc.Id);
+				NetworkManager.Instance?.BroadcastBureauEvent(new BureauEventPayload
+				{
+					EventType = "NewDispatch",
+					TargetId = doc.Id,
+					Title = doc.Title,
+					Sender = doc.SenderName,
+					AudienceScope = doc.AccessScope,
+					AuthorCallsign = doc.AuthorCallsign
+				}, excludePeerId: senderPeerId);
+				break;
+			}
+
+			case "ApplyStamp":
+			{
+				if (!isGmCall && !rules.AllowPlayerStamps)
+				{
+					NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "Commanders are not permitted to apply rubber stamps.");
+					return;
+				}
+				OfficialDispatch doc = bc.Dispatches.FirstOrDefault(d => d.Id == req.TargetId);
+				StampDef stamp = JsonSerializer.Deserialize<StampDef>(req.PayloadJson ?? "");
+				if (doc == null || stamp == null)
+				{
+					NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "Document or stamp not found.");
+					return;
+				}
+				if (stamp.GmOnly && !isGmCall)
+				{
+					NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "This stamp is restricted to High Command (GM).");
+					return;
+				}
+				if (!isGmCall && !string.IsNullOrWhiteSpace(stamp.AllowedFaction) &&
+					!stamp.AllowedFaction.Trim().Equals(senderAcc.Faction?.Trim(), StringComparison.OrdinalIgnoreCase))
+				{
+					NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, $"This stamp is restricted to faction '{stamp.AllowedFaction}'.");
+					return;
+				}
+
+				SaveUndoSnapshot();
+				float angle = (float)((new Random().NextDouble() * 11.0) - 5.5);
+				string stamperLabel = string.Equals(senderAcc.RankTitle?.Trim(), senderAcc.Callsign?.Trim(), StringComparison.OrdinalIgnoreCase)
+					? (senderAcc.Callsign ?? "High Command").Trim()
+					: $"{senderAcc.RankTitle} {senderAcc.Callsign}".Trim();
+				doc.Stamps ??= new List<AppliedStamp>();
+				doc.Stamps.Add(new AppliedStamp
+				{
+					StampLabel = stamp.Label,
+					SubText = stamp.SubText,
+					ColorHex = stamp.ColorHex,
+					AppliedBy = stamperLabel,
+					Cycle = _activeLedger.CurrentCycle,
+					AngleDegrees = angle
+				});
+
+				_historyLog.AppendText($"[color=#ffbb44]- {doc.Id} stamped [{stamp.Label}] by {senderAcc.Callsign}.[/color]\n");
+				SyncAndRefresh();
+				NetworkManager.Instance?.SendBureauFeedback(senderPeerId, true, $"Stamped {doc.Id} [{stamp.Label}].", $"STAMP:{doc.Id}");
+				NetworkManager.Instance?.BroadcastBureauEvent(new BureauEventPayload
+				{
+					EventType = "StampApplied",
+					TargetId = doc.Id,
+					Title = doc.Title,
+					Sender = senderAcc.Callsign,
+					AudienceScope = doc.AccessScope,
+					AuthorCallsign = doc.AuthorCallsign,
+					StampLabel = stamp.Label,
+					StampColorHex = stamp.ColorHex
+				}, excludePeerId: senderPeerId);
+				break;
+			}
+
+			case "DeleteDispatch":
+			{
+				if (!isGmCall) { NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "GM authorization required."); return; }
+				SaveUndoSnapshot();
+				bc.Dispatches.RemoveAll(d => d.Id == req.TargetId);
+				SyncAndRefresh();
+				NetworkManager.Instance?.SendBureauFeedback(senderPeerId, true, $"Deleted dispatch {req.TargetId}.");
+				break;
+			}
+
+			case "PublishNews":
+			{
+				if (!isGmCall) { NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "GM authorization required."); return; }
+				NewsIssue issue = JsonSerializer.Deserialize<NewsIssue>(req.PayloadJson ?? "");
+				if (issue == null || issue.Articles == null || issue.Articles.Count == 0)
+				{
+					NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "Broadcast must contain at least one article.");
+					return;
+				}
+
+				SaveUndoSnapshot();
+				issue.Id = $"NEWS-{_activeLedger.CurrentCycle:D3}-{bc.NextNewsSequence++:D3}";
+				issue.Cycle = _activeLedger.CurrentCycle;
+				issue.TimestampUtc = DateTime.UtcNow.ToString("O");
+				bc.NewsIssues.Add(issue);
+
+				string hl = issue.Articles[0].Headline;
+				_historyLog.AppendText($"[color=#ffcc44]- Galactic News {issue.Id} published: \"{hl}\"[/color]\n");
+				SyncAndRefresh();
+				NetworkManager.Instance?.SendBureauFeedback(senderPeerId, true, hl, issue.Id);
+				NetworkManager.Instance?.BroadcastBureauEvent(new BureauEventPayload
+				{
+					EventType = issue.IsBreaking ? "BreakingNews" : "NewsPublished",
+					TargetId = issue.Id,
+					Title = hl,
+					Sender = issue.BannerHeader,
+					AudienceScope = issue.AudienceScope,
+					IsBreaking = issue.IsBreaking
+				}, excludePeerId: senderPeerId);
+				break;
+			}
+
+			case "DeleteNews":
+			{
+				if (!isGmCall) { NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "GM authorization required."); return; }
+				SaveUndoSnapshot();
+				bc.NewsIssues.RemoveAll(n => n.Id == req.TargetId);
+				SyncAndRefresh();
+				NetworkManager.Instance?.SendBureauFeedback(senderPeerId, true, $"Deleted broadcast {req.TargetId}.");
+				break;
+			}
+
+			case "SaveRegistry":
+			{
+				if (!isGmCall) { NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "GM authorization required."); return; }
+				BureaucracyRegistryPack pack = JsonSerializer.Deserialize<BureaucracyRegistryPack>(req.PayloadJson ?? "");
+				if (pack == null)
+				{
+					NetworkManager.Instance?.SendBureauFeedback(senderPeerId, false, "Invalid registry payload.");
+					return;
+				}
+				SaveUndoSnapshot();
+				bc.Seals = pack.Seals ?? new List<AsciiSealDef>();
+				bc.Stamps = pack.Stamps ?? new List<StampDef>();
+				bc.NewsOutlets = pack.NewsOutlets ?? new List<NewsOutletDef>();
+				bc.DefaultsSeeded = true;
+				_historyLog.AppendText("[color=#55ddff]- Updated Bureaucracy Registry (Seals, Stamps & News Outlets).[/color]\n");
+				SyncAndRefresh();
+				NetworkManager.Instance?.SendBureauFeedback(senderPeerId, true, "Saved & synced Bureaucracy Registry.");
+				break;
+			}
+		}
+	}
+
 	private void OnOpenStartBattlePrompt()
 	{
 		_battleTitleInput.Text = $"Sector Engagement — Cycle {_activeLedger.CurrentCycle}";
@@ -854,49 +1629,76 @@ public partial class DashboardUI : Control
 		int syncedCount = 0;
 		if (syncAlliedDamage && alliedShips != null && alliedShips.Count > 0)
 		{
+			List<Ship> allLedgerShips = _activeLedger.Fleets.SelectMany(f => f.Ships).ToList();
+			HashSet<Ship> alreadySynced = new HashSet<Ship>();
+			HashSet<string> incomingGuids = new HashSet<string>(
+				alliedShips.Select(s => s.ShipKey).Where(k => !string.IsNullOrWhiteSpace(k)),
+				StringComparer.OrdinalIgnoreCase);
+
 			foreach (ParsedShipState parsed in alliedShips)
 			{
-				foreach (Fleet fl in _activeLedger.Fleets)
+				// 1. Exact Nebulous Ship GUID match across all Campaign Fleets
+				Ship target = !string.IsNullOrWhiteSpace(parsed.ShipKey)
+					? allLedgerShips.FirstOrDefault(sh =>
+						!alreadySynced.Contains(sh) &&
+						!string.IsNullOrWhiteSpace(sh.LastXmlShipKey) &&
+						sh.LastXmlShipKey.Equals(parsed.ShipKey, StringComparison.OrdinalIgnoreCase))
+					: null;
+
+				// 2. Safe name fallback for unlinked/manually-added hulls (never hijacks another incoming GUID)
+				if (target == null)
 				{
-					foreach (Ship sh in fl.Ships)
-					{
-						if (!MatchesShipName(sh.Name, parsed.Name)) continue;
-
-						sh.LastXmlShipKey = parsed.ShipKey;
-						sh.HullSaveKey = parsed.HullSaveKey;
-						sh.DamageStatus = parsed.ShortDamageSummary;
-						sh.WreckStatus = parsed.WreckStateLabel;
-						sh.StructureHP = parsed.StructureHP;
-						sh.MaxStructureHP = parsed.MaxStructureHP;
-						sh.CrewLost = parsed.CrewLost;
-						sh.DcRestoresConsumed = parsed.DcRestoresUsed;
-						sh.FieldRestoresCapacity = parsed.TotalRestoreCapacity;
-						sh.FieldRestoresAvailable = parsed.RemainingRestores;
-
-						sh.DamagedParts = parsed.DamagedParts.Select(p => new ShipPartStatus
-						{
-							PartKey = p.PartKey,
-							DisplayName = p.DisplayName,
-							IsComponent = p.IsComponent,
-							Destroyed = p.Destroyed,
-							HP = p.HP,
-							RepairFloor = p.RepairFloor,
-							EstimatedMaxHP = p.EstimatedMaxHP,
-							FunctioningThreshold = p.FunctioningThreshold
-						}).ToList();
-
-						sh.MagazineStates = parsed.Magazines.Select(m => new ShipMagazineStatus
-						{
-							MagazineKey = m.MagazineKey,
-							MunitionKey = m.MunitionKey,
-							DisplayName = m.DisplayName,
-							InitialQty = m.InitialQty,
-							Expended = m.Expended
-						}).ToList();
-
-						syncedCount++;
-					}
+					target = allLedgerShips
+						.Where(sh => !alreadySynced.Contains(sh) && MatchesShipName(sh.Name, parsed.Name))
+						.Where(sh => string.IsNullOrWhiteSpace(sh.LastXmlShipKey) || !incomingGuids.Contains(sh.LastXmlShipKey))
+						.OrderByDescending(sh => !string.IsNullOrWhiteSpace(sh.Commander) && sh.Commander.Equals(parsed.PlayerName, StringComparison.OrdinalIgnoreCase))
+						.ThenByDescending(sh => !string.IsNullOrWhiteSpace(sh.SourceFleetName) && sh.SourceFleetName.Equals(parsed.FleetName, StringComparison.OrdinalIgnoreCase))
+						.ThenByDescending(sh => string.IsNullOrWhiteSpace(sh.LastXmlShipKey))
+						.FirstOrDefault();
 				}
+
+				if (target == null) continue;
+				alreadySynced.Add(target);
+
+				target.LastXmlShipKey = parsed.ShipKey;
+				target.HullSaveKey = parsed.HullSaveKey;
+				target.PointCost = parsed.PointCost;
+				if (string.IsNullOrWhiteSpace(target.Commander) && !parsed.IsBot)
+					target.Commander = parsed.PlayerName ?? "";
+				if (string.IsNullOrWhiteSpace(target.SourceFleetName))
+					target.SourceFleetName = parsed.FleetName ?? "";
+
+				target.DamageStatus = parsed.ShortDamageSummary;
+				target.WreckStatus = parsed.WreckStateLabel;
+				target.StructureHP = parsed.StructureHP;
+				target.MaxStructureHP = parsed.MaxStructureHP;
+				target.CrewLost = parsed.CrewLost;
+				target.DcRestoresConsumed = parsed.DcRestoresUsed;
+				target.FieldRestoresCapacity = parsed.TotalRestoreCapacity;
+				target.FieldRestoresAvailable = parsed.RemainingRestores;
+
+				target.DamagedParts = parsed.DamagedParts.Select(p => new ShipPartStatus
+				{
+					PartKey = p.PartKey,
+					DisplayName = p.DisplayName,
+					IsComponent = p.IsComponent,
+					Destroyed = p.Destroyed,
+					HP = p.HP,
+					RepairFloor = p.RepairFloor,
+					EstimatedMaxHP = p.EstimatedMaxHP,
+					FunctioningThreshold = p.FunctioningThreshold
+				}).ToList();
+
+				target.MagazineStates = parsed.Magazines.Select(m => new ShipMagazineStatus
+				{
+					MagazineKey = m.MagazineKey,
+					MunitionKey = m.MunitionKey,
+					DisplayName = m.DisplayName,
+					InitialQty = m.InitialQty,
+					Expended = m.Expended
+				}).ToList();
+
+				syncedCount++;
 			}
 		}
 		payload.AlliedShipsSynced = syncedCount;

@@ -23,6 +23,10 @@ public partial class WarRoomAudio : Node
 	private AudioStreamWav _sfxBattleVictory;
 	private AudioStreamWav _sfxBattleDefeat;
 	private AudioStreamWav _sfxBattleWithdrawal;
+	private AudioStreamWav _sfxStampSlam;
+	private AudioStreamWav _sfxDispatchSent;
+	private AudioStreamWav _sfxIncomingDispatch;
+	private AudioStreamWav _sfxBreakingNews;
 
 	private const int MixRate = 22050;
 
@@ -185,6 +189,69 @@ public partial class WarRoomAudio : Node
 			float n2 = t >= 0.22f ? Mathf.Sin(2f * Mathf.Pi * 329.63f * (t - 0.22f)) * Mathf.Exp(-(t - 0.22f) * 6.5f) : 0f;
 			return (n1 * 0.55f + n2 * 0.65f) * 0.38f;
 		});
+
+		// Heavy rubber stamp desk slam + crisp ink/paper slap
+		_sfxStampSlam = BuildTone(0.24f, (t, d) =>
+		{
+			float freq = Mathf.Lerp(145f, 44f, Mathf.Min(1f, t / 0.09f));
+			float thud = Mathf.Sin(2f * Mathf.Pi * freq * t) * Mathf.Exp(-t * 24f);
+			float slapNoise = Mathf.Sin(t * 17321.5f) * Mathf.Sin(t * 5391.1f) * Mathf.Exp(-t * 55f);
+			float springClick = t > 0.075f ? Mathf.Sin(2f * Mathf.Pi * 720f * (t - 0.075f)) * Mathf.Exp(-(t - 0.075f) * 42f) * 0.25f : 0f;
+			return (thud * 0.78f + slapNoise * 0.42f + springClick) * 0.62f;
+		});
+
+		// CENTCOM encrypted teletype / fax transmission burst + confirm tone
+		_sfxDispatchSent = BuildTone(0.52f, (t, d) =>
+		{
+			if (t < 0.28f)
+			{
+				int step = (int)(t / 0.045f);
+				float lt = t - step * 0.045f;
+				float f = (step % 2 == 0) ? 1040f + step * 70f : 1480f + step * 55f;
+				float gate = lt < 0.032f ? 1f : 0f;
+				return Mathf.Sin(2f * Mathf.Pi * f * t) * gate * 0.28f;
+			}
+			float ct = t - 0.28f;
+			float chime = (Mathf.Sin(2f * Mathf.Pi * 880f * ct) * 0.55f +
+						   Mathf.Sin(2f * Mathf.Pi * 1318.5f * ct) * 0.45f) * Mathf.Exp(-ct * 9.5f);
+			return chime * 0.36f;
+		});
+
+		// Teletype incoming dispatch: quick mechanical clicks + two-tone desk chime
+		_sfxIncomingDispatch = BuildTone(0.60f, (t, d) =>
+		{
+			if (t < 0.18f)
+			{
+				int tick = (int)(t / 0.036f);
+				float lt = t - tick * 0.036f;
+				float click = Mathf.Sin(lt * 12400f) * Mathf.Exp(-lt * 120f);
+				return click * 0.32f;
+			}
+			float dt = t - 0.18f;
+			float p1 = dt < 0.18f ? Mathf.Sin(2f * Mathf.Pi * 659.25f * dt) * Mathf.Exp(-dt * 11f) : 0f;
+			float p2 = dt >= 0.14f ? Mathf.Sin(2f * Mathf.Pi * 880.0f * (dt - 0.14f)) * Mathf.Exp(-(dt - 0.14f) * 8f) : 0f;
+			return (p1 * 0.55f + p2 * 0.65f) * 0.36f;
+		});
+
+		// Breaking News urgent 3-pulse newsroom sting
+		_sfxBreakingNews = BuildTone(0.86f, (t, d) =>
+		{
+			float wave = 0f;
+			if (t < 0.16f)
+				wave = (Mathf.Sin(2f * Mathf.Pi * 880f * t) + 0.35f * Mathf.Sin(2f * Mathf.Pi * 1320f * t)) * Mathf.Exp(-t * 14f);
+			else if (t >= 0.19f && t < 0.35f)
+			{
+				float lt = t - 0.19f;
+				wave = (Mathf.Sin(2f * Mathf.Pi * 880f * lt) + 0.35f * Mathf.Sin(2f * Mathf.Pi * 1320f * lt)) * Mathf.Exp(-lt * 14f);
+			}
+			else if (t >= 0.38f)
+			{
+				float lt = t - 0.38f;
+				wave = (Mathf.Sin(2f * Mathf.Pi * 1174.66f * lt) * 0.7f +
+						Mathf.Sin(2f * Mathf.Pi * 587.33f * lt) * 0.45f) * Mathf.Exp(-lt * 5.2f);
+			}
+			return wave * 0.34f;
+		});
 	}
 
 	private AudioStreamWav BuildTone(float duration, Func<float, float, float> sampleFunc)
@@ -235,4 +302,8 @@ public partial class WarRoomAudio : Node
 	public void PlayBattleVictory() => PlayStream(_sfxBattleVictory, -10f);
 	public void PlayBattleDefeat() => PlayStream(_sfxBattleDefeat, -10f);
 	public void PlayBattleWithdrawal() => PlayStream(_sfxBattleWithdrawal, -11f);
+	public void PlayStampSlam() => PlayStream(_sfxStampSlam, -7f);
+	public void PlayDispatchSent() => PlayStream(_sfxDispatchSent, -10f);
+	public void PlayIncomingDispatch() => PlayStream(_sfxIncomingDispatch, -10f);
+	public void PlayBreakingNews() => PlayStream(_sfxBreakingNews, -9f);
 }

@@ -404,6 +404,38 @@ public partial class SaveEditor : Control
 		sanActions.AddChild(_exportPersistentBtn);
 		sanBox.AddChild(sanActions);
 
+		Button compileRepairsBtn = new Button
+		{
+			Text = "Compile Ledger Repairs → Loaded Save",
+			TooltipText = "Writes all Dashboard field repairs, Wharf overhauls, Restore spends & towed ship removals into the loaded .sksave"
+		};
+		compileRepairsBtn.AddThemeColorOverride("font_color", new Color(0.45f, 1f, 0.6f));
+		compileRepairsBtn.Pressed += () =>
+		{
+			if (_currentSave == null)
+			{
+				AppendAutoLog("[color=#ffaa44]Load a .sksave first before compiling repairs.[/color]");
+				return;
+			}
+			CampaignLedger ledger = FindDashboardUI()?.GetActiveLedger();
+			if (ledger == null) return;
+
+			List<string> results = NebulousSaveProcessor.CompileLedgerRepairsToSave(_currentSave, ledger);
+			if (results.Count == 0)
+			{
+				AppendAutoLog("[color=#8ca4bc]No pending Dashboard repairs or overhauls to compile.[/color]");
+			}
+			else
+			{
+				AppendAutoLog("\n[b]--- COMPILED DASHBOARD REPAIRS INTO SAVE ---[/b]");
+				foreach (string line in results) AppendAutoLog($"[color=#55ee88]- {line}[/color]");
+				RebuildLazyTree();
+				RebuildDebriefView();
+				WarRoomUX.PlayResearchFeedback();
+			}
+		};
+		sanBox.AddChild(compileRepairsBtn);
+
 		_copySchemaBtn = new Button { Text = "Copy Compact XML Schema to Clipboard" };
 		_copySchemaBtn.Pressed += OnCopyCompactSchema;
 		sanBox.AddChild(_copySchemaBtn);
@@ -625,7 +657,8 @@ public partial class SaveEditor : Control
 		}
 
 		List<ShipClassDef> classes = FindDashboardUI()?.GetActiveLedger()?.ShipClasses;
-		_currentAnalysis = NebulousSaveProcessor.AnalyzeSkirmishSave(_currentSave, classes);
+		CampaignLedger activeLedger = FindDashboardUI()?.GetActiveLedger();
+		_currentAnalysis = NebulousSaveProcessor.AnalyzeSkirmishSave(_currentSave, activeLedger?.ShipClasses, activeLedger?.Rules);
 		RefreshDrydockStations();
 
 		int totalShips = _currentAnalysis.AllShips.Count;
@@ -640,14 +673,50 @@ public partial class SaveEditor : Control
 
 		foreach (ParsedPlayerReport player in _currentAnalysis.Players)
 		{
+			ParsedPlayerReport localPlayer = player;
+			HBoxContainer playerHdrRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+			playerHdrRow.AddThemeConstantOverride("separation", 8);
+
 			Godot.Label playerHdr = new Godot.Label
 			{
-				Text = $"{player.Name}  [{player.Team}]  —  Fleet: {player.FleetName} ({player.FactionKey})" + (player.IsBot ? " [BOT]" : "")
+				Text = $"{localPlayer.Name}  [{localPlayer.Team}]  —  Fleet: {localPlayer.FleetName} ({localPlayer.FactionKey})" + (localPlayer.IsBot ? " [BOT]" : ""),
+				SizeFlagsHorizontal = SizeFlags.ExpandFill,
+				ClipText = true
 			};
-			playerHdr.AddThemeColorOverride("font_color", player.IsBot ? new Color(1f, 0.72f, 0.45f) : WarRoomUX.PrimaryColor);
-			_debriefListContainer.AddChild(playerHdr);
+			playerHdr.AddThemeColorOverride("font_color", localPlayer.IsBot ? new Color(1f, 0.72f, 0.45f) : WarRoomUX.PrimaryColor);
+			playerHdrRow.AddChild(playerHdr);
 
-			foreach (ParsedShipState ship in player.Ships)
+			Button importPlayerFleetBtn = new Button
+			{
+				Text = "+ Import Fleet → Dashboard",
+				TooltipText = "Imports this player's ships along with their live damage, wrecks, Restores & ammo into the Campaign Dashboard"
+			};
+			importPlayerFleetBtn.AddThemeColorOverride("font_color", new Color(0.45f, 1f, 0.6f));
+			importPlayerFleetBtn.Pressed += () =>
+			{
+				DashboardUI dash = FindDashboardUI();
+				CampaignLedger ledger = dash?.GetActiveLedger();
+				if (dash == null || ledger == null) return;
+
+				Fleet imported = NebulousSaveProcessor.BuildFleetFromParsedPlayer(localPlayer, ledger.ShipClasses, ledger.Rules);
+				if (imported == null || imported.Ships.Count == 0)
+				{
+					SetDebriefStatus("No ships found in this player's fleet.", new Color(1f, 0.65f, 0.35f));
+					return;
+				}
+
+				if (ledger.Fleets.Any(f => f.Name.Equals(imported.Name, StringComparison.OrdinalIgnoreCase)))
+					imported.Name = $"{imported.Name} ({localPlayer.Team})";
+
+				string msg = $"Imported .sksave fleet '{imported.Name}' ({imported.Ships.Count} ships, live damage & Restores synced).";
+				dash.ImportFleetFromXml(imported, msg);
+				SetDebriefStatus(msg, new Color(0.45f, 1f, 0.6f));
+				AppendAutoLog($"[color=#55ee88]{msg}[/color]");
+			};
+			playerHdrRow.AddChild(importPlayerFleetBtn);
+			_debriefListContainer.AddChild(playerHdrRow);
+
+			foreach (ParsedShipState ship in localPlayer.Ships)
 			{
 				_debriefListContainer.AddChild(BuildShipDebriefCard(ship));
 			}
