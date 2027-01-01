@@ -227,6 +227,22 @@ public partial class SaveEditor : Control
 		setDirBtn.Pressed += () => _nebulousDirDialog.PopupCenteredRatio(0.65f);
 		topBar.AddChild(setDirBtn);
 
+		Button shareSaveBtn = new Button
+		{
+			Text = "Share PersistentFleet",
+			TooltipText = "Distribute PersistentFleet.save directly to all connected Commanders over ENet"
+		};
+		shareSaveBtn.AddThemeColorOverride("font_color", new Color(0.45f, 1f, 0.65f));
+		shareSaveBtn.Pressed += () =>
+		{
+			string preferred = !string.IsNullOrWhiteSpace(_currentFilePath) && File.Exists(_currentFilePath) &&
+							   Path.GetFileName(_currentFilePath).Equals("PersistentFleet.save", StringComparison.OrdinalIgnoreCase)
+				? _currentFilePath
+				: NebulousPathHelper.FindExistingPersistentFleetPath();
+			SaveDistributionModal.RequestOpenGmShare?.Invoke(preferred, "Manual GM Distribution");
+		};
+		topBar.AddChild(shareSaveBtn);
+
 		topBar.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
 
 		_searchInput = new LineEdit

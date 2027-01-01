@@ -1,8 +1,32 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
+
+public class SaveOfferInfo
+{
+	public string TransferId { get; set; } = "";
+	public string FileName { get; set; } = "PersistentFleet.save";
+	public long RawBytes { get; set; } = 0;
+	public long CompressedBytes { get; set; } = 0;
+	public int TotalChunks { get; set; } = 0;
+	public string Sha256Short { get; set; } = "";
+	public string ContextNote { get; set; } = "";
+	public string SenderName { get; set; } = "Game Master";
+}
+
+public class PeerTransferStatus
+{
+	public long PeerId { get; set; }
+	public string DisplayName { get; set; } = "";
+	public string State { get; set; } = "Offered";
+	public int Percent { get; set; } = 0;
+	public string Detail { get; set; } = "";
+}
 
 public partial class NetworkManager : Node
 {
@@ -47,6 +71,20 @@ public partial class NetworkManager : Node
 	public Action<long, BureauActionRequest> OnBureauRequestReceived;
 	public Action<bool, string, string> OnBureauFeedback;
 	public Action<BureauEventPayload> OnBureauEventReceived;
+
+	// PersistentFleet.save chunked distribution events (2.5a)
+	public Action<SaveOfferInfo> OnSaveOfferReceived;
+	public Action<string, int, int> OnSaveTransferProgress;
+	public Action<SaveOfferInfo, byte[]> OnSaveTransferReadyToWrite;
+	public Action<string, string> OnSaveTransferFailed;
+	public Action<SaveOfferInfo, List<PeerTransferStatus>> OnHostSaveDistributionUpdated;
+
+	private const int SaveChunkSize = 32768;
+	private SaveOfferInfo _activeHostSaveOffer;
+	private readonly List<byte[]> _hostSaveChunks = new List<byte[]>();
+	private readonly Dictionary<long, PeerTransferStatus> _hostSaveStatuses = new Dictionary<long, PeerTransferStatus>();
+	private SaveOfferInfo _activeClientSaveOffer;
+	private byte[][] _clientSaveChunks;
 
 	private CampaignLedger _lastBroadcastLedger;
 	private string _pendingCallsign = "";
@@ -135,6 +173,11 @@ public partial class NetworkManager : Node
 		OnPendingTradesChanged?.Invoke();
 		IsBattleActive = false;
 		ActiveBattleTitle = "";
+		_activeHostSaveOffer = null;
+		_hostSaveChunks.Clear();
+		_hostSaveStatuses.Clear();
+		_activeClientSaveOffer = null;
+		_clientSaveChunks = null;
 	}
 
 	public void KickPeer(long peerId)
@@ -415,6 +458,12 @@ public partial class NetworkManager : Node
 		if (IsHosting && ConnectedPlayers.TryGetValue(id, out PlayerAccount acc))
 		{
 			ConnectedPlayers.Remove(id);
+			if (_hostSaveStatuses.TryGetValue(id, out PeerTransferStatus pst))
+			{
+				pst.State = "Disconnected";
+				pst.Detail = "Peer disconnected";
+				NotifyHostSaveStatuses();
+			}
 			OnLogMessage?.Invoke($"[color=#ffaa44]{acc.RankTitle} {acc.Callsign} disconnected.[/color]");
 			WarRoomUX.PlayCancelFeedback();
 
@@ -932,5 +981,303 @@ public partial class NetworkManager : Node
 		BureauEventPayload ev = JsonSerializer.Deserialize<BureauEventPayload>(evJson);
 		if (ev != null)
 			OnBureauEventReceived?.Invoke(ev);
+	}
+
+	// --- PERSISTENTFLEET.SAVE CHUNKED DISTRIBUTION (2.5a) ---
+
+	public bool StartSaveDistribution(string filePath, string contextNote, out string error)
+	{
+		error = "";
+		if (!IsHosting)
+		{
+			error = "You must be hosting a multiplayer session to distribute saves.";
+			return false;
+		}
+		if (ConnectedPlayers.Count == 0)
+		{
+			error = "No Commanders are currently connected.";
+			return false;
+		}
+		if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+		{
+			error = "Selected save file does not exist.";
+			return false;
+		}
+
+		try
+		{
+			byte[] raw = File.ReadAllBytes(filePath);
+			if (raw.Length == 0)
+			{
+				error = "Selected save file is empty.";
+				return false;
+			}
+			if (raw.Length > 50 * 1024 * 1024)
+			{
+				error = "Save file exceeds 50 MB transfer safety limit.";
+				return false;
+			}
+
+			string shaShort = ComputeSha256Short(raw);
+			byte[] compressed = GZipCompress(raw);
+
+			_hostSaveChunks.Clear();
+			for (int offset = 0; offset < compressed.Length; offset += SaveChunkSize)
+			{
+				int len = Math.Min(SaveChunkSize, compressed.Length - offset);
+				byte[] slice = new byte[len];
+				Buffer.BlockCopy(compressed, offset, slice, 0, len);
+				_hostSaveChunks.Add(slice);
+			}
+
+			string srcName = Path.GetFileName(filePath);
+			string fullNote = string.IsNullOrWhiteSpace(contextNote) ? "" : contextNote.Trim();
+			if (!srcName.Equals("PersistentFleet.save", StringComparison.OrdinalIgnoreCase))
+				fullNote = string.IsNullOrEmpty(fullNote) ? $"Source: {srcName}" : $"{fullNote} (Source: {srcName})";
+
+			_activeHostSaveOffer = new SaveOfferInfo
+			{
+				TransferId = Guid.NewGuid().ToString("N").Substring(0, 10),
+				FileName = "PersistentFleet.save",
+				RawBytes = raw.Length,
+				CompressedBytes = compressed.Length,
+				TotalChunks = _hostSaveChunks.Count,
+				Sha256Short = shaShort,
+				ContextNote = fullNote,
+				SenderName = LocalAccount?.Callsign ?? "Game Master"
+			};
+
+			_hostSaveStatuses.Clear();
+			string offerJson = JsonSerializer.Serialize(_activeHostSaveOffer);
+			foreach (var kv in ConnectedPlayers.ToList())
+			{
+				_hostSaveStatuses[kv.Key] = new PeerTransferStatus
+				{
+					PeerId = kv.Key,
+					DisplayName = $"{kv.Value.RankTitle} {kv.Value.Callsign}".Trim(),
+					State = "Offered",
+					Percent = 0,
+					Detail = "Awaiting Commander response..."
+				};
+				RpcId(kv.Key, MethodName.RpcSaveOffer, offerJson);
+			}
+
+			OnLogMessage?.Invoke($"[color=#55ddff]Offered PersistentFleet.save ({raw.Length / 1024} KB → {compressed.Length / 1024} KB gz) to {ConnectedPlayers.Count} Commander(s).[/color]");
+			NotifyHostSaveStatuses();
+			return true;
+		}
+		catch (Exception ex)
+		{
+			error = $"Could not prepare save file: {ex.Message}";
+			return false;
+		}
+	}
+
+	public void ResendSaveOfferToPeer(long peerId)
+	{
+		if (!IsHosting || _activeHostSaveOffer == null) return;
+		if (!ConnectedPlayers.TryGetValue(peerId, out PlayerAccount acc)) return;
+
+		_hostSaveStatuses[peerId] = new PeerTransferStatus
+		{
+			PeerId = peerId,
+			DisplayName = $"{acc.RankTitle} {acc.Callsign}".Trim(),
+			State = "Offered",
+			Percent = 0,
+			Detail = "Re-offered..."
+		};
+		RpcId(peerId, MethodName.RpcSaveOffer, JsonSerializer.Serialize(_activeHostSaveOffer));
+		NotifyHostSaveStatuses();
+	}
+
+	public void ResendSaveOfferToAll()
+	{
+		if (!IsHosting || _activeHostSaveOffer == null) return;
+		foreach (long peerId in ConnectedPlayers.Keys.ToList())
+		{
+			ResendSaveOfferToPeer(peerId);
+		}
+	}
+
+	public void AcceptSaveOffer(string transferId)
+	{
+		if (!IsClient || _activeClientSaveOffer == null || _activeClientSaveOffer.TransferId != transferId) return;
+		_clientSaveChunks = new byte[_activeClientSaveOffer.TotalChunks][];
+		RpcId(1, MethodName.RpcSaveOfferResponse, transferId, true, "");
+	}
+
+	public void DeclineSaveOffer(string transferId)
+	{
+		if (!IsClient) return;
+		_activeClientSaveOffer = null;
+		_clientSaveChunks = null;
+		RpcId(1, MethodName.RpcSaveOfferResponse, transferId, false, "Declined by Commander");
+	}
+
+	public void ReportSaveInstallResult(string transferId, bool ok, string detail)
+	{
+		if (!IsClient) return;
+		RpcId(1, MethodName.RpcSaveInstallResult, transferId, ok, detail ?? "");
+	}
+
+	private void NotifyHostSaveStatuses()
+	{
+		if (_activeHostSaveOffer == null) return;
+		OnHostSaveDistributionUpdated?.Invoke(_activeHostSaveOffer, _hostSaveStatuses.Values.ToList());
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSaveOffer(string offerJson)
+	{
+		if (!IsClient) return;
+		SaveOfferInfo offer = JsonSerializer.Deserialize<SaveOfferInfo>(offerJson);
+		if (offer == null) return;
+		_activeClientSaveOffer = offer;
+		_clientSaveChunks = null;
+		OnSaveOfferReceived?.Invoke(offer);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSaveOfferResponse(string transferId, bool accepted, string reason)
+	{
+		if (!IsHosting || _activeHostSaveOffer == null || _activeHostSaveOffer.TransferId != transferId) return;
+		long senderId = Multiplayer.GetRemoteSenderId();
+		if (!_hostSaveStatuses.TryGetValue(senderId, out PeerTransferStatus st)) return;
+
+		if (!accepted)
+		{
+			st.State = "Declined";
+			st.Percent = 0;
+			st.Detail = string.IsNullOrWhiteSpace(reason) ? "Declined" : reason;
+			OnLogMessage?.Invoke($"[color=#ffaa44]{st.DisplayName} declined PersistentFleet.save.[/color]");
+			NotifyHostSaveStatuses();
+			return;
+		}
+
+		st.State = "Transferring";
+		st.Percent = 0;
+		st.Detail = "Streaming chunks...";
+		NotifyHostSaveStatuses();
+
+		if (_hostSaveChunks.Count > 0)
+			RpcId(senderId, MethodName.RpcSaveChunk, transferId, 0, _hostSaveChunks[0]);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.Authority, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSaveChunk(string transferId, int chunkIndex, byte[] data)
+	{
+		if (!IsClient || _activeClientSaveOffer == null || _activeClientSaveOffer.TransferId != transferId || _clientSaveChunks == null)
+			return;
+		if (chunkIndex < 0 || chunkIndex >= _clientSaveChunks.Length)
+			return;
+
+		_clientSaveChunks[chunkIndex] = data ?? Array.Empty<byte>();
+		OnSaveTransferProgress?.Invoke(transferId, chunkIndex + 1, _clientSaveChunks.Length);
+
+		int nextIdx = chunkIndex + 1;
+		if (nextIdx < _clientSaveChunks.Length)
+		{
+			RpcId(1, MethodName.RpcSaveChunkAck, transferId, nextIdx);
+			return;
+		}
+
+		try
+		{
+			int totalLen = _clientSaveChunks.Sum(c => c?.Length ?? 0);
+			byte[] compressed = new byte[totalLen];
+			int pos = 0;
+			foreach (byte[] part in _clientSaveChunks)
+			{
+				if (part == null || part.Length == 0) continue;
+				Buffer.BlockCopy(part, 0, compressed, pos, part.Length);
+				pos += part.Length;
+			}
+
+			byte[] raw = GZipDecompress(compressed);
+			string actualHash = ComputeSha256Short(raw);
+			if (!string.Equals(actualHash, _activeClientSaveOffer.Sha256Short, StringComparison.OrdinalIgnoreCase))
+			{
+				string err = $"Checksum mismatch (expected {_activeClientSaveOffer.Sha256Short}, got {actualHash})";
+				OnSaveTransferFailed?.Invoke(transferId, err);
+				ReportSaveInstallResult(transferId, false, err);
+				return;
+			}
+
+			SaveOfferInfo doneOffer = _activeClientSaveOffer;
+			_clientSaveChunks = null;
+			OnSaveTransferReadyToWrite?.Invoke(doneOffer, raw);
+		}
+		catch (Exception ex)
+		{
+			OnSaveTransferFailed?.Invoke(transferId, $"Decompression failed: {ex.Message}");
+			ReportSaveInstallResult(transferId, false, ex.Message);
+		}
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSaveChunkAck(string transferId, int nextChunkIndex)
+	{
+		if (!IsHosting || _activeHostSaveOffer == null || _activeHostSaveOffer.TransferId != transferId) return;
+		long senderId = Multiplayer.GetRemoteSenderId();
+		if (nextChunkIndex < 0 || nextChunkIndex >= _hostSaveChunks.Count) return;
+
+		if (_hostSaveStatuses.TryGetValue(senderId, out PeerTransferStatus st))
+		{
+			st.State = "Transferring";
+			st.Percent = (int)Math.Round(100.0 * nextChunkIndex / _hostSaveChunks.Count);
+			NotifyHostSaveStatuses();
+		}
+
+		RpcId(senderId, MethodName.RpcSaveChunk, transferId, nextChunkIndex, _hostSaveChunks[nextChunkIndex]);
+	}
+
+	[Rpc(MultiplayerApi.RpcMode.AnyPeer, CallLocal = false, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+	private void RpcSaveInstallResult(string transferId, bool ok, string detail)
+	{
+		if (!IsHosting || _activeHostSaveOffer == null || _activeHostSaveOffer.TransferId != transferId) return;
+		long senderId = Multiplayer.GetRemoteSenderId();
+		if (!_hostSaveStatuses.TryGetValue(senderId, out PeerTransferStatus st)) return;
+
+		st.State = ok ? "Installed" : "Failed";
+		st.Percent = ok ? 100 : 0;
+		st.Detail = detail ?? "";
+		NotifyHostSaveStatuses();
+
+		if (ok)
+		{
+			OnLogMessage?.Invoke($"[color=#55ee88]✓ {st.DisplayName} installed PersistentFleet.save.[/color]");
+			WarRoomUX.PlayConfirmFeedback();
+		}
+		else
+		{
+			OnLogMessage?.Invoke($"[color=#ff6666]✗ {st.DisplayName} failed to install PersistentFleet.save: {st.Detail}[/color]");
+			WarRoomUX.PlayAlertFeedback();
+		}
+	}
+
+	private static byte[] GZipCompress(byte[] raw)
+	{
+		using MemoryStream ms = new MemoryStream();
+		using (GZipStream gz = new GZipStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+		{
+			gz.Write(raw, 0, raw.Length);
+		}
+		return ms.ToArray();
+	}
+
+	private static byte[] GZipDecompress(byte[] compressed)
+	{
+		using MemoryStream input = new MemoryStream(compressed);
+		using GZipStream gz = new GZipStream(input, CompressionMode.Decompress);
+		using MemoryStream output = new MemoryStream();
+		gz.CopyTo(output);
+		return output.ToArray();
+	}
+
+	private static string ComputeSha256Short(byte[] data)
+	{
+		using SHA256 sha = SHA256.Create();
+		byte[] hash = sha.ComputeHash(data);
+		return Convert.ToHexString(hash).Substring(0, 12);
 	}
 }

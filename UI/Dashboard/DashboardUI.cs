@@ -35,6 +35,11 @@ public partial class DashboardUI : Control
 	private BattleResolverOverlay _battleOverlay;
 	private ConfirmationDialog _startBattlePrompt;
 	private LineEdit _battleTitleInput;
+	private CheckBox _battleShareSaveCheck;
+	private LineEdit _battleSavePathInput;
+	private Button _battleSaveBrowseBtn;
+	private FileDialog _battleSaveBrowseDialog;
+	private SaveDistributionModal _saveDistModal;
 	private Button _commsBtn;
 
 	private Godot.Label _creditsLabel;
@@ -579,19 +584,78 @@ public partial class DashboardUI : Control
 			}
 		};
 
+		_saveDistModal = new SaveDistributionModal();
+		sceneRoot.AddChild(_saveDistModal);
+
+		_battleSaveBrowseDialog = new FileDialog
+		{
+			Title = "Select PersistentFleet.save to Distribute on Battle Start",
+			FileMode = FileDialog.FileModeEnum.OpenFile,
+			Access = FileDialog.AccessEnum.Filesystem,
+			Filters = new[] { "*.save ; PersistentFleet Save", "*.sksave ; Nebulous Skirmish Save", "*.xml ; XML Files" }
+		};
+		_battleSaveBrowseDialog.FileSelected += (path) =>
+		{
+			_battleSavePathInput.Text = ProjectSettings.GlobalizePath(path);
+			_battleShareSaveCheck.ButtonPressed = true;
+		};
+		AddChild(_battleSaveBrowseDialog);
+
 		_startBattlePrompt = new ConfirmationDialog
 		{
 			Title = "Initiate Combat Lockout",
 			OkButtonText = "Engage Battle Stations"
 		};
 		VBoxContainer promptBox = new VBoxContainer();
+		promptBox.AddThemeConstantOverride("separation", 8);
 		promptBox.AddChild(new Godot.Label { Text = "Enter Battle / Sector Name (locks all Commander terminals):" });
 		_battleTitleInput = new LineEdit { Text = $"Battle of Cycle {_activeLedger.CurrentCycle}" };
 		promptBox.AddChild(_battleTitleInput);
+
+		promptBox.AddChild(new HSeparator());
+
+		_battleShareSaveCheck = new CheckBox
+		{
+			Text = "Distribute PersistentFleet.save to Commanders",
+			ButtonPressed = false
+		};
+		promptBox.AddChild(_battleShareSaveCheck);
+
+		HBoxContainer battleSaveRow = new HBoxContainer();
+		battleSaveRow.AddThemeConstantOverride("separation", 6);
+		_battleSavePathInput = new LineEdit
+		{
+			PlaceholderText = "Path to PersistentFleet.save...",
+			SizeFlagsHorizontal = SizeFlags.ExpandFill,
+			Editable = false
+		};
+		battleSaveRow.AddChild(_battleSavePathInput);
+
+		_battleSaveBrowseBtn = new Button { Text = "Browse...", Disabled = true };
+		_battleSaveBrowseBtn.Pressed += () =>
+		{
+			string skDir = NebulousPathHelper.ResolveSkirmishDir(NebulousPathHelper.GetNebulousBaseDir());
+			if (!string.IsNullOrWhiteSpace(skDir) && System.IO.Directory.Exists(skDir))
+				_battleSaveBrowseDialog.CurrentDir = skDir;
+			_battleSaveBrowseDialog.PopupCenteredRatio(0.70f);
+		};
+		battleSaveRow.AddChild(_battleSaveBrowseBtn);
+		promptBox.AddChild(battleSaveRow);
+
+		_battleShareSaveCheck.Toggled += (on) =>
+		{
+			_battleSavePathInput.Editable = on;
+			_battleSaveBrowseBtn.Disabled = !on;
+		};
+
 		_startBattlePrompt.AddChild(promptBox);
 		_startBattlePrompt.Confirmed += () =>
 		{
 			NetworkManager.Instance?.StartBattle(_battleTitleInput.Text);
+			if (_battleShareSaveCheck.ButtonPressed && !string.IsNullOrWhiteSpace(_battleSavePathInput.Text))
+			{
+				_saveDistModal?.TriggerBattleSaveDistribution(_battleSavePathInput.Text.Trim(), _battleTitleInput.Text.Trim());
+			}
 		};
 		AddChild(_startBattlePrompt);
 
@@ -1590,7 +1654,19 @@ public partial class DashboardUI : Control
 	private void OnOpenStartBattlePrompt()
 	{
 		_battleTitleInput.Text = $"Sector Engagement — Cycle {_activeLedger.CurrentCycle}";
-		_startBattlePrompt.PopupCentered(new Vector2I(430, 130));
+
+		string existingSave = NebulousPathHelper.FindExistingPersistentFleetPath();
+		bool canDistribute = NetworkManager.Instance != null &&
+							 NetworkManager.Instance.IsHosting &&
+							 NetworkManager.Instance.ConnectedPlayers.Count > 0;
+
+		_battleSavePathInput.Text = existingSave;
+		_battleShareSaveCheck.Disabled = !canDistribute;
+		_battleShareSaveCheck.ButtonPressed = canDistribute && !string.IsNullOrEmpty(existingSave);
+		_battleSavePathInput.Editable = _battleShareSaveCheck.ButtonPressed;
+		_battleSaveBrowseBtn.Disabled = !_battleShareSaveCheck.ButtonPressed;
+
+		_startBattlePrompt.PopupCentered(new Vector2I(540, 225));
 	}
 
 	private void HandleCommitBattleResolution(BattleResolutionPayload payload, List<ParsedShipState> alliedShips, bool syncAlliedDamage)

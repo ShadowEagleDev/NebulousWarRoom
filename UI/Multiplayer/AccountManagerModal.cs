@@ -101,6 +101,20 @@ public partial class AccountManagerModal : ColorRect
 		_hostToggleBtn = new Button { Text = "Start Hosting", CustomMinimumSize = new Vector2(130, 0) };
 		_hostToggleBtn.Pressed += OnToggleHosting;
 		serverRow.AddChild(_hostToggleBtn);
+
+		Button shareSaveBtn = new Button
+		{
+			Text = "Share Save...",
+			TooltipText = "Push PersistentFleet.save to all connected Commanders"
+		};
+		shareSaveBtn.AddThemeColorOverride("font_color", new Color(0.45f, 1f, 0.65f));
+		shareSaveBtn.Pressed += () =>
+		{
+			SaveDistributionModal.RequestOpenGmShare?.Invoke(
+				NebulousPathHelper.FindExistingPersistentFleetPath(),
+				"Comms Save Push");
+		};
+		serverRow.AddChild(shareSaveBtn);
 		root.AddChild(serverRow);
 
 		_allowResearchCheck = new CheckBox
