@@ -28,6 +28,7 @@ public partial class DashboardUI : Control
 	private Button _bureauBtn;
 	private BureauModal _bureauModal;
 	private BureauAlertOverlay _bureauOverlay;
+	private Button _langBtn;
 	private Button _transferBtn;
 	private Button _tradesBtn;
 	private Button _startBattleBtn;
@@ -328,6 +329,21 @@ public partial class DashboardUI : Control
 		if (_rulesBtn != null) { _rulesBtn.Text = "Rules"; _rulesBtn.TooltipText = "Campaign Rules & Balance Config"; }
 		if (_bureauBtn != null) { _bureauBtn.Text = "Bureau"; _bureauBtn.TooltipText = "Official Dispatches, Rubber Stamps & Galactic News"; }
 		if (_commsBtn != null) { _commsBtn.Text = "Comms"; _commsBtn.TooltipText = "Multiplayer Server & Commander Accounts"; }
+
+		_langBtn = new Button
+		{
+			Name = "LangBtn",
+			Text = WarRoomLoc.IsRussian ? "RU" : "EN",
+			CustomMinimumSize = new Vector2(46, 0),
+			TooltipText = "Switch interface language (EN / RU)"
+		};
+		_langBtn.SetMeta("_loc_skip", true);
+		_langBtn.Pressed += () => WarRoomLoc.ToggleLanguage();
+		topBar.AddChild(_langBtn);
+
+		WarRoomLoc.EnsureAttached(GetTree());
+		WarRoomLoc.OnLanguageChanged += UpdateDashboardLangButton;
+		UpdateDashboardLangButton();
 
 		ConvertTopBarToWrappingFlow(topBar);
 
@@ -1352,6 +1368,14 @@ public partial class DashboardUI : Control
 				break;
 			}
 		}
+	}
+
+	private void UpdateDashboardLangButton()
+	{
+		if (_langBtn == null || !GodotObject.IsInstanceValid(_langBtn)) return;
+		_langBtn.Text = WarRoomLoc.IsRussian ? "RU" : "EN";
+		_langBtn.AddThemeColorOverride("font_color",
+			WarRoomLoc.IsRussian ? new Color(0.45f, 0.96f, 0.65f) : WarRoomUX.PrimaryColor);
 	}
 
 	private void RefreshBureauState()

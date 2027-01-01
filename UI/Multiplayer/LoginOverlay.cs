@@ -8,6 +8,7 @@ public partial class LoginOverlay : ColorRect
 	public Action OnEnterCommandDeck;
 
 	private PanelContainer _card;
+	private Button _langBtn;
 	private VBoxContainer _loginStage;
 	private VBoxContainer _briefingStage;
 
@@ -47,7 +48,10 @@ public partial class LoginOverlay : ColorRect
 		Color = new Color(0.02f, 0.03f, 0.06f, 0.84f);
 		ZIndex = 50;
 
+		WarRoomLoc.EnsureAttached(GetTree());
 		BuildUI();
+		WarRoomLoc.OnLanguageChanged += UpdateLangButton;
+		UpdateLangButton();
 
 		NetworkManager.Instance.OnAuthSucceeded += HandleClientAuthSuccess;
 		NetworkManager.Instance.OnAuthFailed += HandleAuthFailed;
@@ -57,6 +61,8 @@ public partial class LoginOverlay : ColorRect
 
 	public override void _ExitTree()
 	{
+		WarRoomLoc.OnLanguageChanged -= UpdateLangButton;
+
 		if (NetworkManager.Instance != null)
 		{
 			NetworkManager.Instance.OnAuthSucceeded -= HandleClientAuthSuccess;
@@ -88,13 +94,28 @@ public partial class LoginOverlay : ColorRect
 		_loginStage.AddThemeConstantOverride("separation", 12);
 		pad.AddChild(_loginStage);
 
+		HBoxContainer hdrRow = new HBoxContainer();
+		hdrRow.AddThemeConstantOverride("separation", 8);
+
 		Godot.Label header = new Godot.Label
 		{
 			Text = "NEBULOUS WAR ROOM // COMMAND UPLINK",
-			HorizontalAlignment = HorizontalAlignment.Center
+			HorizontalAlignment = HorizontalAlignment.Center,
+			SizeFlagsHorizontal = SizeFlags.ExpandFill
 		};
 		header.AddThemeFontSizeOverride("font_size", 18);
-		_loginStage.AddChild(header);
+		hdrRow.AddChild(header);
+
+		_langBtn = new Button
+		{
+			Text = "EN",
+			CustomMinimumSize = new Vector2(54, 0),
+			TooltipText = "Switch interface language (EN / RU)"
+		};
+		_langBtn.SetMeta("_loc_skip", true);
+		_langBtn.Pressed += () => WarRoomLoc.ToggleLanguage();
+		hdrRow.AddChild(_langBtn);
+		_loginStage.AddChild(hdrRow);
 
 		_loginStage.AddChild(new HSeparator());
 
@@ -431,6 +452,14 @@ public partial class LoginOverlay : ColorRect
 			.SetTrans(Tween.TransitionType.Quad).SetEase(Tween.EaseType.Out);
 
 		WarRoomUX.PlayResearchFeedback();
+	}
+
+	private void UpdateLangButton()
+	{
+		if (_langBtn == null || !GodotObject.IsInstanceValid(_langBtn)) return;
+		_langBtn.Text = WarRoomLoc.IsRussian ? "RU" : "EN";
+		_langBtn.AddThemeColorOverride("font_color",
+			WarRoomLoc.IsRussian ? new Color(0.45f, 0.96f, 0.65f) : WarRoomUX.PrimaryColor);
 	}
 
 	private void OnEnterDeckPressed()
